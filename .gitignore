@@ -1,0 +1,6 @@
+node_modules
+dist
+*.tsbuildinfo
+
+# Private: the owner's audit. Never publish it.
+NOTES.md
