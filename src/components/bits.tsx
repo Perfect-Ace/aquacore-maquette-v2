@@ -1,12 +1,12 @@
 import { Link } from "react-router";
-import { Anchor, ChevronRight, Clock3, Link2, MapPin, Truck as TruckIcon } from "lucide-react";
-import { bonStats, findLot, truckStats, truckTodo } from "@/data/logic";
+import { Anchor, ChevronRight, CircleAlert, Clock3, Link2, MapPin, Truck as TruckIcon } from "lucide-react";
+import { bonStats, dayStats, findLot, miniStock, truckStats, truckTodo } from "@/data/logic";
 import { CITIES, PORT } from "@/data/seed";
 import { useNames, useStore } from "@/data/store";
-import type { Bon, State, Truck } from "@/data/types";
+import type { Bon, Day, State, Truck } from "@/data/types";
 import { crates, cratesGone, dayShort, dh, qty } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge, Card, Gain, StatusBadge } from "./ui";
+import { Badge, Card, Gain, Note, StatusBadge, buttonClasses } from "./ui";
 
 /** "30 caisses de l'achat du 28 nov., 30 caisses de l'achat du 29 nov." */
 export function originText(s: State, t: Truck) {
@@ -30,6 +30,71 @@ export function bonDepartures(s: State, bon: Bon) {
     map.set(truck.id, x);
   }
   return [...map.values()].sort((a, b) => a.truck.date.localeCompare(b.truck.date));
+}
+
+/**
+ * "Charger un camion" for a date. Only active when the mini stock has fish for that date
+ * (bought up to that day and not sent yet); otherwise greyed out with "Rien à charger".
+ */
+export function LoadTruckButton({ day, label = "Charger un camion", variant = "primary", size = "md", className }: {
+  day: Day;
+  label?: string;
+  variant?: Parameters<typeof buttonClasses>[0];
+  size?: Parameters<typeof buttonClasses>[1];
+  className?: string;
+}) {
+  const { state } = useStore();
+  const left = miniStock(state, day).reduce((a, x) => a + x.cratesLeft, 0);
+  if (left === 0)
+    return (
+      <span
+        aria-disabled="true"
+        title="Tout le poisson acheté jusqu'à cette date est déjà parti."
+        className={cn(buttonClasses("secondary", size, className), "cursor-not-allowed border-dashed text-ink-muted opacity-70")}
+      >
+        <TruckIcon aria-hidden />
+        Rien à charger
+      </span>
+    );
+  return (
+    <Link to={`/camions/nouveau?d=${day}`} className={buttonClasses(variant, size, className)} title={`${crates(left)} dans le mini-stock`}>
+      <TruckIcon aria-hidden />
+      {label}
+    </Link>
+  );
+}
+
+/** Everything still to enter for a date, each with a link to where it is entered. */
+export function dayTodo(s: State, names: ReturnType<typeof useNames>, day: Day, today: Day) {
+  const st = dayStats(s, day);
+  return [
+    ...st.bons
+      .filter((b) => b.st.cratesLeft > 0)
+      .map((b) => ({ key: b.bon.id, to: `/camions/nouveau?d=${today}`, text: `${b.bon.number} : ${crates(b.st.cratesLeft)} à charger dans un camion` })),
+    ...[...st.departures, ...st.later].flatMap((t) =>
+      truckTodo(s, t).map((x) => ({ key: t.id + x, to: `/camions/${t.id}`, text: `${names.seller(t.sellerId)} (${t.city}) : ${x}` })),
+    ),
+  ];
+}
+
+export function TodoList({ items }: { items: ReturnType<typeof dayTodo> }) {
+  if (items.length === 0) return <Note tone="success">Tout est saisi pour cette date.</Note>;
+  return (
+    <ul className="space-y-2">
+      {items.map((x) => (
+        <li key={x.key}>
+          <Link
+            to={x.to}
+            className="flex min-h-11 items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950 hover:bg-amber-100"
+          >
+            <CircleAlert className="size-4 shrink-0 text-amber-700" aria-hidden />
+            <span className="flex-1">{x.text}</span>
+            <ChevronRight className="size-4 shrink-0" aria-hidden />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function LinkComment({ children }: { children: React.ReactNode }) {
@@ -91,11 +156,20 @@ export function TruckRow({ truck }: { truck: Truck }) {
   );
 }
 
+/** The one thing a purchase still waits for, in words (null when it is finished). */
+export function bonNext(st: ReturnType<typeof bonStats>) {
+  if (st.cratesLeft > 0) return `${crates(st.cratesLeft)} à envoyer dans un camion`;
+  if (!st.moneyDone) return "argent des ventes à saisir";
+  if (!st.costsDone) return "frais des camions à saisir";
+  return null;
+}
+
 export function BonRow({ bon }: { bon: Bon }) {
   const { state } = useStore();
   const names = useNames();
   const st = bonStats(state, bon);
   const later = bonDepartures(state, bon).filter((d) => d.truck.date !== bon.date);
+  const next = bonNext(st);
   return (
     <Link to={`/achats/${bon.id}`} className="group block">
       <Card className="p-3.5 transition-shadow group-hover:shadow-lift sm:p-4">
@@ -115,23 +189,25 @@ export function BonRow({ bon }: { bon: Bon }) {
           <span className="text-ink-soft">
             <span className="font-semibold text-ink tabular">{dh(st.amount)}</span> · {crates(st.crates)}
           </span>
-          <span className="text-ink-soft">
-            Gain <Gain value={st.gain} estimated={st.estimated} />
-          </span>
+          {st.complete && (
+            <span className="text-ink-soft">
+              Gain <Gain value={st.gain} estimated={st.estimated} />
+            </span>
+          )}
         </div>
-        {(st.cratesLeft > 0 || later.length > 0) && (
-          <div className="mt-2 space-y-1">
-            {st.cratesLeft > 0 && (
-              <Badge tone="accent">
-                <Anchor aria-hidden />
-                {crates(st.cratesLeft)} à envoyer
-              </Badge>
-            )}
-            {later.length > 0 && (
-              <LinkComment>
-                {later.map((d) => `${cratesGone(d.crates)} le ${dayShort(d.truck.date)} à ${d.truck.city}`).join(", ")}
-              </LinkComment>
-            )}
+        {next && (
+          <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[13px] text-amber-950">
+            <CircleAlert className="size-4 shrink-0 text-amber-700" aria-hidden />
+            <span>
+              <b className="font-semibold">À faire :</b> {next}
+            </span>
+          </p>
+        )}
+        {later.length > 0 && (
+          <div className="mt-2">
+            <LinkComment>
+              {later.map((d) => `${cratesGone(d.crates)} le ${dayShort(d.truck.date)} à ${d.truck.city}`).join(", ")}
+            </LinkComment>
           </div>
         )}
       </Card>

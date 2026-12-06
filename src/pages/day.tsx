@@ -1,10 +1,10 @@
 import { Link, useSearchParams } from "react-router";
-import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, Plus, ShoppingBasket, Truck } from "lucide-react";
-import { BonRow, RouteMap, TruckRow } from "@/components/bits";
+import { ArrowLeft, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, Plus, ShoppingBasket, Truck } from "lucide-react";
+import { BonRow, LoadTruckButton, RouteMap, TodoList, TruckRow, dayTodo } from "@/components/bits";
 import { Button, Empty, EstimatedBadge, Gain, Input, Line, Note, Section, StatusBadge, buttonClasses } from "@/components/ui";
-import { dayStats, truckTodo } from "@/data/logic";
+import { dayStats } from "@/data/logic";
 import { useNames, useStore } from "@/data/store";
-import { addDays, crates, dayLong, dayShort, dh, isDay, signed } from "@/lib/format";
+import { addDays, dayLong, dayShort, dh, isDay, signed } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** One date = its purchases, its trucks, its costs and its profit. */
@@ -20,19 +20,16 @@ export function DayPage() {
   const trucks = [...st.departures, ...st.later];
   const empty = st.bons.length === 0 && trucks.length === 0;
 
-  const todo = [
-    ...st.bons
-      .filter((b) => b.st.cratesLeft > 0)
-      .map((b) => ({ key: b.bon.id, to: `/camions/nouveau?d=${today}`, text: `${b.bon.number} : ${crates(b.st.cratesLeft)} à charger dans un camion` })),
-    ...trucks.flatMap((t) =>
-      truckTodo(state, t).map((x) => ({ key: t.id + x, to: `/camions/${t.id}`, text: `${names.seller(t.sellerId)} (${t.city}) : ${x}` })),
-    ),
-  ];
+  const todo = dayTodo(state, names, day, today);
 
   return (
     <div className="animate-fade-up space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
+          <Link to={`/calendrier${day === today ? "" : `?d=${day}`}`} className="mb-2 inline-flex items-center gap-1.5 text-sm font-medium text-ink-soft hover:text-ink">
+            <ArrowLeft className="size-4" aria-hidden />
+            Calendrier
+          </Link>
           <h1 className="text-2xl font-semibold tracking-tight first-letter:uppercase sm:text-[28px]">{dayLong(day)}</h1>
           <p className="mt-1 text-[15px] text-ink-soft">Les achats, les camions et le gain de cette date.</p>
         </div>
@@ -57,10 +54,7 @@ export function DayPage() {
           <Plus aria-hidden />
           Bon d'achat
         </Link>
-        <Link to={`/camions/nouveau?d=${day}`} className={buttonClasses("primary", "lg")}>
-          <Truck aria-hidden />
-          Charger un camion
-        </Link>
+        <LoadTruckButton day={day} size="lg" />
       </div>
 
       {empty ? (
@@ -100,24 +94,7 @@ export function DayPage() {
 
             <div className="space-y-5">
               <Section title="Ce qui manque">
-                {todo.length === 0 ? (
-                  <Note tone="success">Tout est saisi pour cette date.</Note>
-                ) : (
-                  <ul className="space-y-2">
-                    {todo.map((x) => (
-                      <li key={x.key}>
-                        <Link
-                          to={x.to}
-                          className="flex min-h-11 items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950 hover:bg-amber-100"
-                        >
-                          <CircleAlert className="size-4 shrink-0 text-amber-700" aria-hidden />
-                          <span className="flex-1">{x.text}</span>
-                          <ChevronRight className="size-4 shrink-0" aria-hidden />
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <TodoList items={todo} />
               </Section>
 
               {st.bons.length > 0 && (

@@ -17,6 +17,8 @@ export const dh = (v: number) => {
 /** Rounded, for big totals and charts. */
 export const dh0 = (v: number) => `${fix(whole.format(Math.round(v) || 0))}${NBSP}DH`;
 /** +4 000 DH / −500 DH */
+/** +2 790 / −2 100: a whole amount with its sign, without "DH" (small spaces). */
+export const signedWhole = (v: number) => (Math.round(v) > 0 ? "+" : "") + fix(whole.format(Math.round(v)));
 export const signed = (v: number) => (v > 0 ? `+${dh(v)}` : dh(v));
 export const short = (v: number) => fix(compact.format(v));
 export const percent = (v: number) => fix(pctFmt.format(v));
@@ -57,4 +59,6 @@ const dateFmt = (d: Day, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeForm
 export const dayShort = (d: Day) => dateFmt(d, { day: "numeric", month: "short" });
 /** lundi 23 novembre 2026 */
 export const dayLong = (d: Day) => dateFmt(d, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+/** décembre 2026 */
+export const monthLong = (d: Day) => dateFmt(d, { month: "long", year: "numeric" });
 export const isDay = (d: string | null): d is Day => Boolean(d && /^\d{4}-\d{2}-\d{2}$/.test(d) && toDay(toDate(d)) === d);

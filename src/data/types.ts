@@ -21,8 +21,11 @@ export type Bon = { id: string; number: string; date: Day; supplierId: string; l
 /** Fish taken from one lot. qty = real crates or kg; crates = real crates. */
 export type Load = { lotId: string; qty: number; crates: number };
 
-/** What the seller reports for one product: one total, and what was thrown away. */
-export type ProductResult = { total: number | null; lost: number };
+/**
+ * What the seller reports for one product: his selling price (DH per crate, or per kg)
+ * and what was thrown away. The money is calculated: price × (sent − thrown away).
+ */
+export type ProductResult = { price: number | null; lost: number };
 
 export type Cost = { id: string; label: string; amount: number };
 
@@ -40,6 +43,27 @@ export type Truck = {
   costs: Cost[];
   /** True once costs were saved, even when there are none. */
   costsDone: boolean;
+};
+
+/** A customer who orders fish, delivered by a seller's truck. */
+export type Customer = { id: string; name: string; city: string };
+/** One product of an order, in the truck's unit (crates, or kg) at the agreed price per crate or kg. */
+export type OrderLine = { productId: string; qty: number; price: number };
+/**
+ * A customer order. Made from a purchase (bonId) it waits "to send" (truckId null) and reserves its fish;
+ * it is then ticked when loading a truck. It can also be made straight on a truck.
+ * The seller collects the money: it is part of that truck's sales at the order prices.
+ */
+export type Order = {
+  id: string;
+  number: string;
+  /** Day the quote was made. */
+  date: Day;
+  bonId: string | null;
+  truckId: string | null;
+  customerId: string;
+  lines: OrderLine[];
+  note: string;
 };
 
 export type Method = "virement" | "especes";
@@ -64,6 +88,8 @@ export type Summary = {
 export type Closing = { id: string; kind: Kind; partyId: string; from: Day | null; date: Day; summary: Summary };
 
 export type State = {
+  /** Version of the example data it started from (saved data from an older version is dropped). */
+  version?: number;
   products: Product[];
   suppliers: Supplier[];
   sellers: Seller[];
@@ -72,6 +98,8 @@ export type State = {
   payments: Payment[];
   crateReturns: CrateReturn[];
   closings: Closing[];
+  customers: Customer[];
+  orders: Order[];
 };
 
 /** Every change either gives the new state, or the reasons it was refused. */

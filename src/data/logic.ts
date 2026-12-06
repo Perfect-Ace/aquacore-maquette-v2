@@ -3,7 +3,8 @@
  * Tested in logic.test.ts with the examples from NOTES.md.
  */
 import type {
-  Bon, Closing, Cost, CrateReturn, Day, Form, Kind, Load, Lot, Outcome, Payment, ProductResult, State, Summary, Truck,
+  Bon, Closing, Cost, CrateReturn, Day, Form, Kind, Load, Lot, Order, OrderLine, Outcome, Payment, ProductResult, State, Summary,
+  Truck,
 } from "./types.ts";
 
 export const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -88,6 +89,12 @@ export type TruckProduct = {
   form: Form;
   qty: number;
   crates: number;
+  /** Selling price per crate or per kg for the rest (not ordered), as the seller says it. */
+  price: number | null;
+  /** Part already sold to customers by order, and its money (order prices). */
+  ordered: number;
+  orderTotal: number;
+  /** orders + price × (sent − ordered − thrown away); null until the seller's price is known. */
   total: number | null;
   lost: number;
   /** total ÷ sent: the figure the owner uses today. */
@@ -105,7 +112,7 @@ export function truckProducts(s: State, t: Truck): TruckProduct[] {
     let p = map.get(lot.productId);
     if (!p) {
       const r = t.results[lot.productId];
-      p = { productId: lot.productId, form: lot.form, qty: 0, crates: 0, total: r?.total ?? null, lost: r?.lost ?? 0, avg: null, real: null, fishCost: 0, sources: [] };
+      p = { productId: lot.productId, form: lot.form, qty: 0, crates: 0, price: r?.price ?? null, ordered: 0, orderTotal: 0, total: null, lost: r?.lost ?? 0, avg: null, real: null, fishCost: 0, sources: [] };
       map.set(lot.productId, p);
     }
     p.qty = r3(p.qty + load.qty);
@@ -113,9 +120,19 @@ export function truckProducts(s: State, t: Truck): TruckProduct[] {
     p.fishCost += load.qty * unitCost(lot);
     p.sources.push({ bon, lot, load });
   }
+  for (const o of s.orders.filter((x) => x.truckId === t.id))
+    for (const l of o.lines) {
+      const p = map.get(l.productId);
+      if (!p) continue;
+      p.ordered = r3(p.ordered + l.qty);
+      p.orderTotal = r2(p.orderTotal + l.qty * l.price);
+    }
   for (const p of map.values()) {
-    if (p.total === null) continue;
     const sold = r3(p.qty - p.lost);
+    // What the seller sold himself. Nothing left (all ordered or thrown away): no price is needed.
+    const rest = r3(sold - p.ordered);
+    p.total = !t.results[p.productId] ? null : rest <= 0 ? p.orderTotal : p.price === null ? null : r2(p.orderTotal + p.price * rest);
+    if (p.total === null) continue;
     p.avg = p.total / p.qty;
     p.real = sold > 0 ? p.total / sold : null;
   }
@@ -153,6 +170,18 @@ export function truckTodo(s: State, t: Truck) {
   if (t.returned === null) todo.push("caisses vides à saisir");
   if (!t.costsDone) todo.push("frais à saisir");
   return todo;
+}
+
+/**
+ * The driver's latest truck whose return (sales money) is not entered yet: he is probably still on the road.
+ * Only a hint: loading another truck for him stays allowed (he may plan ahead).
+ */
+export function openTrip(s: State, sellerId: string, except?: string): Truck | null {
+  return (
+    s.trucks
+      .filter((t) => t.sellerId === sellerId && t.id !== except && !truckStats(s, t).moneyDone)
+      .sort((a, b) => b.date.localeCompare(a.date))[0] ?? null
+  );
 }
 
 /* ───────────── Result of a purchase ───────────── */
@@ -283,7 +312,7 @@ export function crateTracker(s: State) {
 
 /** Crates can't be given back if he doesn't have them, or never took them. */
 function commit(state: State, id: string): Outcome {
-  const errors: string[] = [];
+  const errors: string[] = [...reservationErrors(state)];
   for (const sup of state.suppliers) {
     const taken = sum(state.bons.filter((b) => b.supplierId === sup.id), (b) => sum(b.lots, (l) => l.crates));
     const given = sum(state.crateReturns.filter((r) => r.supplierId === sup.id), (r) => r.crates);
@@ -360,6 +389,39 @@ export const partyClosings = (s: State, kind: Kind, partyId: string) =>
 
 export const lastClosing = (s: State, kind: Kind, partyId: string): Closing | undefined => partyClosings(s, kind, partyId)[0];
 
+/** One account's share of a season: what it carried in, did, and owed at the end. */
+export type SeasonPart = { partyId: string; summary: Summary; entries: Entry[] };
+/**
+ * A season of one kind of account: from one closing to the next. Accounts closed on the same day
+ * form one season. `end` = null for the season in progress; `from` = the previous closing (excluded).
+ */
+export type Season = { end: Day | null; from: Day | null; first: Day | null; parts: SeasonPart[] };
+
+/** Seasons of suppliers or sellers, the one in progress first, then the closed ones (newest first). */
+export function seasons(s: State, kind: Kind): Season[] {
+  const parties = kind === "supplier" ? s.suppliers : s.sellers;
+  const part = (partyId: string, from: Day | null, to: Day | null, summary: Summary): SeasonPart => ({
+    partyId,
+    summary,
+    entries: entries(s, kind, partyId).filter((e) => (!from || e.date > from) && (!to || e.date <= to)),
+  });
+  const season = (end: Day | null, list: { partyId: string; from: Day | null; summary: Summary }[]): Season => {
+    const parts = list.map((x) => part(x.partyId, x.from, end, x.summary));
+    const froms = list.map((x) => x.from);
+    const dates = parts.flatMap((p) => p.entries.map((e) => e.date)).sort();
+    return { end, from: froms.includes(null) ? null : (froms.sort()[0] ?? null), first: dates[0] ?? null, parts };
+  };
+  const current = season(
+    null,
+    parties.map((p) => {
+      const from = lastClosing(s, kind, p.id)?.date ?? null;
+      return { partyId: p.id, from, summary: summarize(s, kind, p.id, from, null) };
+    }),
+  );
+  const ends = [...new Set(s.closings.filter((c) => c.kind === kind).map((c) => c.date))].sort().reverse();
+  return [current, ...ends.map((d) => season(d, s.closings.filter((c) => c.kind === kind && c.date === d)))];
+}
+
 /** Closed periods can't change any more. */
 export function isLocked(s: State, kind: Kind, partyId: string, day: Day) {
   const last = lastClosing(s, kind, partyId);
@@ -404,6 +466,8 @@ export function undoClosing(s: State, id: string): Outcome {
 
 export function addPayment(s: State, p: Omit<Payment, "id">, today: Day): Outcome {
   const errors: string[] = [];
+  if (!(p.kind === "supplier" ? s.suppliers : s.sellers).some((x) => x.id === p.partyId))
+    errors.push(p.kind === "supplier" ? "Choisissez un fournisseur." : "Choisissez un vendeur.");
   if (!(p.amount > 0)) errors.push("Indiquez un montant supérieur à zéro.");
   if (!isDay(p.date) || p.date > today) errors.push("Choisissez une date, au plus tard aujourd'hui.");
   else if (isLocked(s, p.kind, p.partyId, p.date)) errors.push(LOCKED);
@@ -414,6 +478,7 @@ export function addPayment(s: State, p: Omit<Payment, "id">, today: Day): Outcom
 
 export function addCrateReturn(s: State, r: Omit<CrateReturn, "id">, today: Day): Outcome {
   const errors: string[] = [];
+  if (!s.suppliers.some((x) => x.id === r.supplierId)) errors.push("Choisissez un fournisseur.");
   if (!Number.isInteger(r.crates) || r.crates <= 0) errors.push("Indiquez un nombre entier de caisses.");
   if (!isDay(r.date) || r.date > today) errors.push("Choisissez une date, au plus tard aujourd'hui.");
   else if (isLocked(s, "supplier", r.supplierId, r.date)) errors.push(LOCKED);
@@ -462,7 +527,7 @@ export function saveBon(s: State, d: BonDraft, today: Day): Outcome {
   const products = [...s.products];
   const lots: Lot[] = [];
   d.lines.forEach((line, i) => {
-    const n = `Ligne ${i + 1}`;
+    const n = `Produit ${i + 1}`;
     let product = products.find((p) => p.id === line.productId);
     if (!product) {
       const name = (line.newName ?? "").trim();
@@ -524,11 +589,12 @@ export function deleteBon(s: State, id: string): Outcome {
 
 /** The load can change until something about the return is entered. */
 export function truckEditable(s: State, t: Truck) {
-  const started = t.returned !== null || Object.values(t.results).some((r) => r.total !== null || r.lost > 0);
+  const started = t.returned !== null || Object.values(t.results).some((r) => r.price !== null || r.lost > 0);
   return !started && !isLocked(s, "seller", t.sellerId, t.date);
 }
 
-export type TruckDraft = { id?: string; date: Day; sellerId: string; city: string; loads: Load[] };
+/** orderIds: the orders sent with this truck (left out = keep the current ones). */
+export type TruckDraft = { id?: string; date: Day; sellerId: string; city: string; loads: Load[]; orderIds?: string[] };
 
 export function saveTruck(s: State, d: TruckDraft, today: Day): Outcome {
   const errors: string[] = [];
@@ -561,6 +627,21 @@ export function saveTruck(s: State, d: TruckDraft, today: Day): Outcome {
           : `${name} : il reste ${num(st.left - load.qty)} kg, gardez au moins une caisse.`,
       );
   }
+  const orderIds = d.orderIds ?? s.orders.filter((o) => old && o.truckId === old.id).map((o) => o.id);
+  const sent = orderIds.map((oid) => s.orders.find((o) => o.id === oid));
+  if (sent.some((o) => !o || (o.truckId !== null && o.truckId !== old?.id))) errors.push("Une commande choisie est déjà partie avec un autre camion.");
+  const loaded = new Map<string, number>();
+  for (const l of d.loads) {
+    const { lot } = findLot(s, l.lotId);
+    loaded.set(lot.productId, r3((loaded.get(lot.productId) ?? 0) + l.qty));
+  }
+  const wanted = new Map<string, number>();
+  for (const o of sent) for (const l of o?.lines ?? []) wanted.set(l.productId, r3((wanted.get(l.productId) ?? 0) + l.qty));
+  for (const [productId, n] of wanted) {
+    const p = s.products.find((x) => x.id === productId)!;
+    if ((loaded.get(productId) ?? 0) < n)
+      errors.push(`${p.name} : ${num(n)} ${p.form === "kg" ? "kg" : "caisses"} sont commandés par des clients, chargez-les dans le camion.`);
+  }
   if (errors.length) return fail(...errors);
 
   const base = old ?? { id: newId("t"), number: nextNumber("C", s.trucks), results: {}, returned: null, costs: [], costsDone: false };
@@ -569,14 +650,19 @@ export function saveTruck(s: State, d: TruckDraft, today: Day): Outcome {
     return { lotId: l.lotId, qty: r3(l.qty), crates: lot.form === "crate" ? l.qty : l.crates };
   });
   const truck: Truck = { ...base, date: d.date, sellerId: d.sellerId, city: d.city, loads, results: {} };
-  return commit({ ...s, trucks: old ? s.trucks.map((t) => (t.id === truck.id ? truck : t)) : [...s.trucks, truck] }, truck.id);
+  const orders = s.orders.map((o) =>
+    orderIds.includes(o.id) ? { ...o, truckId: truck.id } : old && o.truckId === old.id ? { ...o, truckId: null } : o,
+  );
+  return commit({ ...s, orders, trucks: old ? s.trucks.map((t) => (t.id === truck.id ? truck : t)) : [...s.trucks, truck] }, truck.id);
 }
 
 export function deleteTruck(s: State, id: string): Outcome {
   const t = s.trucks.find((x) => x.id === id);
   if (!t) return fail("Ce camion n'existe plus.");
   if (!truckEditable(s, t)) return fail("Le retour est déjà saisi : ce camion ne peut plus être supprimé.");
-  return commit({ ...s, trucks: s.trucks.filter((x) => x.id !== id) }, id);
+  // Its orders go back to "to send".
+  const orders = s.orders.map((o) => (o.truckId === id ? { ...o, truckId: null } : o));
+  return commit({ ...s, orders, trucks: s.trucks.filter((x) => x.id !== id) }, id);
 }
 
 /** The seller's report. Empty fields stay "to enter"; it can be completed or corrected later. */
@@ -589,13 +675,14 @@ export function saveReturn(s: State, id: string, results: Record<string, Product
   const clean: Record<string, ProductResult> = {};
   for (const p of st.products) {
     const name = s.products.find((x) => x.id === p.productId)?.name;
-    const r = results[p.productId] ?? { total: null, lost: 0 };
+    const r = results[p.productId] ?? { price: null, lost: 0 };
     // Selling below the purchase price is normal (market price): never blocked.
-    if (r.total !== null && !(r.total >= 0)) errors.push(`${name} : montant invalide.`);
-    if (!(r.lost >= 0)) errors.push(`${name} : quantité perdue invalide.`);
-    else if (r3(r.lost) > p.qty) errors.push(`${name} : perdu plus que la quantité envoyée (${num(p.qty)}).`);
-    else if (r3(r.lost) === p.qty && (r.total ?? 0) > 0) errors.push(`${name} : tout est perdu, il ne peut pas y avoir d'argent.`);
-    clean[p.productId] = { total: r.total === null ? null : r2(r.total), lost: r3(r.lost) };
+    if (r.price !== null && !(r.price >= 0)) errors.push(`${name} : prix de vente invalide.`);
+    if (!(r.lost >= 0)) errors.push(`${name} : quantité jetée invalide.`);
+    else if (r3(r.lost) > p.qty) errors.push(`${name} : jeté plus que la quantité envoyée (${num(p.qty)}).`);
+    else if (p.ordered > 0 && r3(r.lost) > r3(p.qty - p.ordered))
+      errors.push(`${name} : ${num(p.ordered)} sont commandés par des clients, il ne peut en jeter que ${num(p.qty - p.ordered)}.`);
+    clean[p.productId] = { price: r.price === null ? null : r2(r.price), lost: r3(r.lost) };
   }
   if (returned !== null) {
     if (!Number.isInteger(returned) || returned < 0) errors.push("Caisses vides : indiquez un nombre entier.");
@@ -642,9 +729,18 @@ export function addParty(s: State, kind: Kind, name: string, extra: string): Out
   };
 }
 
+export function addCustomer(s: State, name: string, city: string): Outcome {
+  const clean = name.trim();
+  if (!clean) return fail("Écrivez le nom du client.");
+  if (s.customers.some((c) => c.name.toLowerCase() === clean.toLowerCase())) return fail("Ce client existe déjà.");
+  const id = newId("k");
+  return { ok: true, id, state: { ...s, customers: [...s.customers, { id, name: clean, city: city.trim() }] } };
+}
+
 /** Only unused items can be removed, so no history is lost. */
 export function isUsed(s: State, id: string) {
   return (
+    s.orders.some((o) => o.customerId === id) ||
     s.bons.some((b) => b.supplierId === id || b.lots.some((l) => l.productId === id)) ||
     s.trucks.some((t) => t.sellerId === id) ||
     s.payments.some((p) => p.partyId === id) ||
@@ -655,9 +751,150 @@ export function isUsed(s: State, id: string) {
 export function removeItem(s: State, id: string): Outcome {
   if (isUsed(s, id)) return fail("Déjà utilisé : il ne peut pas être supprimé.");
   const keep = <T extends { id: string }>(list: T[]) => list.filter((x) => x.id !== id);
-  return { ok: true, id, state: { ...s, products: keep(s.products), suppliers: keep(s.suppliers), sellers: keep(s.sellers) } };
+  return {
+    ok: true,
+    id,
+    state: { ...s, products: keep(s.products), suppliers: keep(s.suppliers), sellers: keep(s.sellers), customers: keep(s.customers) },
+  };
 }
 
 export const emptyState = (): State => ({
-  products: [], suppliers: [], sellers: [], bons: [], trucks: [], payments: [], crateReturns: [], closings: [],
+  products: [], suppliers: [], sellers: [], bons: [], trucks: [], payments: [], crateReturns: [], closings: [], customers: [], orders: [],
 });
+
+/* ───────────── Customer orders (sent with a truck) ───────────── */
+
+/** Quantity ordered per product on a truck (crates, or kg), optionally without one order. */
+export function ordered(s: State, truckId: string, except?: string) {
+  const map = new Map<string, number>();
+  for (const o of s.orders.filter((x) => x.truckId === truckId && x.id !== except))
+    for (const l of o.lines) map.set(l.productId, r3((map.get(l.productId) ?? 0) + l.qty));
+  return map;
+}
+
+export const orderTotal = (o: { lines: OrderLine[] }) => r2(sum(o.lines, (l) => l.qty * l.price));
+
+/** What can still be ordered on a truck, per product (loaded − already ordered by others). */
+export function orderable(s: State, t: Truck, except?: string) {
+  const taken = ordered(s, t.id, except);
+  return truckProducts(s, t).map((p) => ({ productId: p.productId, form: p.form, left: r3(p.qty - (taken.get(p.productId) ?? 0)) }));
+}
+
+/**
+ * Fish to load for the orders ticked on a truck: from the order's own purchase first, then the oldest.
+ * `short`: orders the stock of that day can't fill.
+ */
+export function orderLoads(available: Available[], orders: Order[]) {
+  const taken = new Map<string, Load>();
+  const perOrder = new Map<string, Load[]>();
+  const short = new Set<string>();
+  for (const o of orders) {
+    const mine: Load[] = [];
+    for (const l of o.lines) {
+      const list = available
+        .filter((a) => a.lot.productId === l.productId)
+        .map((a) => {
+          const t = taken.get(a.lot.id);
+          return { ...a, left: r3(a.left - (t?.qty ?? 0)), cratesLeft: a.cratesLeft - (t?.crates ?? 0) };
+        })
+        .filter((a) => a.left > 0)
+        .sort((x, y) => Number(y.bon.id === o.bonId) - Number(x.bon.id === o.bonId));
+      const loads = suggestLoads(list, l.qty);
+      if (r3(sum(loads, (x) => x.qty)) < l.qty) short.add(o.id);
+      for (const x of loads) {
+        const t = taken.get(x.lotId);
+        taken.set(x.lotId, { lotId: x.lotId, qty: r3((t?.qty ?? 0) + x.qty), crates: (t?.crates ?? 0) + x.crates });
+        mine.push(x);
+      }
+    }
+    perOrder.set(o.id, mine);
+  }
+  return { taken, perOrder, short };
+}
+
+/** Orders still waiting for a truck. */
+export const pendingOrders = (s: State) => s.orders.filter((o) => o.truckId === null);
+
+/** Fish of a product not sent yet (all purchases, crates or kg). */
+export function productLeft(s: State, productId: string, bonId?: string | null) {
+  return r3(sum(s.bons.filter((b) => !bonId || b.id === bonId).flatMap((b) => b.lots.filter((l) => l.productId === productId)), (l) => lotStock(s, l).left));
+}
+
+/** Fish reserved by orders waiting for a truck, per product (optionally without some orders). */
+export function reserved(s: State, except: string[] = []) {
+  const map = new Map<string, number>();
+  for (const o of pendingOrders(s).filter((x) => !except.includes(x.id)))
+    for (const l of o.lines) map.set(l.productId, r3((map.get(l.productId) ?? 0) + l.qty));
+  return map;
+}
+
+/** Orders waiting for a truck can't take more fish than what is still in stock. */
+function reservationErrors(s: State) {
+  return [...reserved(s)].flatMap(([productId, n]) => {
+    const left = productLeft(s, productId);
+    const p = s.products.find((x) => x.id === productId);
+    return n > left
+      ? [`${p?.name} : ${num(n)} ${p?.form === "kg" ? "kg" : "caisses"} sont réservés pour des commandes pas encore envoyées, il n'en reste que ${num(left)} en stock.`]
+      : [];
+  });
+}
+
+/** What can still be ordered from a purchase, per product (its fish left, minus other orders waiting). */
+export function orderableFromBon(s: State, bon: Bon, except?: string) {
+  const res = reserved(s, except ? [except] : []);
+  const ids = [...new Set(bon.lots.map((l) => l.productId))];
+  return ids.map((productId) => {
+    const form = bon.lots.find((l) => l.productId === productId)!.form;
+    const free = r3(productLeft(s, productId) - (res.get(productId) ?? 0));
+    return { productId, form, left: Math.max(0, r3(Math.min(productLeft(s, productId, bon.id), free))) };
+  });
+}
+
+export type OrderDraft = { id?: string; date: Day; bonId: string | null; truckId: string | null; customerId: string; lines: OrderLine[]; note: string };
+
+export function saveOrder(s: State, d: OrderDraft): Outcome {
+  const old = d.id ? s.orders.find((o) => o.id === d.id) : undefined;
+  if (d.id && !old) return fail("Cette commande n'existe plus.");
+  const truckId = old ? old.truckId : d.truckId;
+  const t = truckId ? s.trucks.find((x) => x.id === truckId) : undefined;
+  if (truckId && !t) return fail("Ce camion n'existe plus.");
+  if (t && !truckEditable(s, t)) return fail("Le retour du camion est déjà saisi : les commandes ne peuvent plus changer.");
+  const bon = d.bonId ? s.bons.find((b) => b.id === d.bonId) : undefined;
+  if (!t && !bon) return fail("Choisissez l'achat ou le camion de cette commande.");
+  const errors: string[] = [];
+  if (!s.customers.some((c) => c.id === d.customerId)) errors.push("Choisissez un client.");
+  if (d.lines.length === 0) errors.push("Ajoutez au moins un produit.");
+  if (new Set(d.lines.map((l) => l.productId)).size !== d.lines.length) errors.push("Le même produit est deux fois dans la commande.");
+  const room = t ? orderable(s, t, old?.id) : orderableFromBon(s, bon!, old?.id);
+  d.lines.forEach((l, i) => {
+    const p = s.products.find((x) => x.id === l.productId);
+    const n = `Produit ${i + 1}${p ? ` (${p.name})` : ""}`;
+    const r = room.find((x) => x.productId === l.productId);
+    if (!p || !r) return errors.push(`${n} : choisissez un produit ${t ? "chargé dans ce camion" : "de cet achat"}.`);
+    const unit = p.form === "kg" ? "kg" : "caisses";
+    if (!(l.qty > 0)) errors.push(`${n} : indiquez la quantité.`);
+    else if (p.form === "crate" && !Number.isInteger(l.qty)) errors.push(`${n} : indiquez un nombre entier de caisses.`);
+    else if (r3(l.qty) > r.left) errors.push(`${n} : il ne reste que ${num(r.left)} ${unit} à commander ${t ? "dans ce camion" : "dans cet achat"}.`);
+    if (!(l.price > 0)) errors.push(`${n} : indiquez le prix ${p.form === "kg" ? "du kilo" : "de la caisse"}.`);
+  });
+  if (errors.length) return fail(...errors);
+  const order: Order = {
+    id: old?.id ?? newId("o"),
+    number: old?.number ?? nextNumber("CMD", s.orders),
+    date: old?.date ?? d.date,
+    bonId: old?.bonId ?? d.bonId,
+    truckId,
+    customerId: d.customerId,
+    lines: d.lines.map((l) => ({ productId: l.productId, qty: r3(l.qty), price: r2(l.price) })),
+    note: d.note.trim(),
+  };
+  return commit({ ...s, orders: old ? s.orders.map((o) => (o.id === order.id ? order : o)) : [...s.orders, order] }, order.id);
+}
+
+export function deleteOrder(s: State, id: string): Outcome {
+  const o = s.orders.find((x) => x.id === id);
+  if (!o) return fail("Cette commande n'existe plus.");
+  const t = o.truckId ? s.trucks.find((x) => x.id === o.truckId) : undefined;
+  if (t && !truckEditable(s, t)) return fail("Le retour du camion est déjà saisi : cette commande ne peut plus être supprimée.");
+  return { ok: true, id, state: { ...s, orders: s.orders.filter((x) => x.id !== id) } };
+}

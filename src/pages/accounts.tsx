@@ -2,15 +2,15 @@ import { useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { Anchor, Check, ChevronRight, HandCoins, Lock, Package, PackageCheck, PackageX, Plus, Trash2, Truck, Undo2, Wallet } from "lucide-react";
 import {
-  Badge, Button, ConfirmButton, Empty, Errors, Field, Input, Line, Note, NumInput, PageTitle, Section, Select, Tabs, Tile,
+  Badge, Button, Card, ConfirmButton, buttonClasses, Empty, Errors, Field, Input, Line, Note, NumInput, PageTitle, Section, Select, Tabs, Tile,
 } from "@/components/ui";
 import {
   type Entry, addCrateReturn, addPayment, closeAccount, closingErrors, crateTracker, deleteEntry, entries, isLocked, lastClosing,
-  partyClosings, summarize, undoClosing,
+  partyClosings, type Season, type SeasonPart, seasons, summarize, undoClosing,
 } from "@/data/logic";
 import { useStore } from "@/data/store";
-import type { Kind, Method, Summary } from "@/data/types";
-import { crates, dayShort, dh, parse0, signed } from "@/lib/format";
+import type { Day, Kind, Method, State, Summary } from "@/data/types";
+import { addDays, crates, dayLong, dayShort, dh, parse0, signed } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** What is still owed, in words (an overpayment is an advance, not a debt). */
@@ -22,80 +22,136 @@ function moneyText(kind: Kind, money: number) {
 
 /* ───────────── All accounts ───────────── */
 
-export function AccountsPage() {
+const SLUG = { supplier: "fournisseurs", seller: "vendeurs" } as const;
+const TITLE = { supplier: "Fournisseurs", seller: "Vendeurs" } as const;
+
+/** First day of a season: the day after the previous closing, else its first operation. */
+const startOf = (x: Season) => (x.from ? addDays(x.from, 1) : x.first);
+
+function period(start: Day | null, end: Day | null) {
+  if (!start) return end ? `Jusqu'au ${dayShort(end)}` : "Aucune opération";
+  return end ? `Du ${dayShort(start)} au ${dayShort(end)}` : `Depuis le ${dayShort(start)}`;
+}
+
+/** Totals of a season, for some of its accounts. */
+function totals(parts: SeasonPart[]) {
+  const add = (f: (x: Summary) => number) => parts.reduce((a, p) => a + f(p.summary), 0);
+  return {
+    money: add((x) => x.money),
+    crates: add((x) => x.crates),
+    moneyIn: add((x) => x.moneyIn),
+    moneyOut: add((x) => x.moneyOut),
+    openingMoney: add((x) => x.openingMoney),
+    openingCrates: add((x) => x.openingCrates),
+  };
+}
+
+/** The two figures that matter, always shown the same way: money and crates. */
+function Figures({ kind, money, crateCount, size = "md" }: { kind: Kind; money: number; crateCount: number; size?: "md" | "lg" }) {
+  const supplier = kind === "supplier";
+  const big = size === "lg";
+  const value = big ? "text-xl sm:text-2xl lg:text-xl xl:text-2xl" : "text-base sm:text-lg lg:text-base xl:text-lg";
+  return (
+    <div className="grid grid-cols-2 gap-2 [&>div]:min-w-0">
+      <div className={cn("rounded-xl bg-navy-50 ring-1 ring-navy-100 ring-inset", big ? "px-3.5 py-3" : "px-3 py-2")}>
+        <p className="flex items-center gap-1.5 text-xs text-navy-800">
+          <Wallet className="size-3.5 shrink-0" aria-hidden />
+          {moneyText(kind, money)}
+        </p>
+        <p className={cn("font-bold tracking-tight text-navy-950 tabular", value)}>{dh(Math.abs(money))}</p>
+      </div>
+      <div className={cn("rounded-xl bg-sea-50 ring-1 ring-sea-100 ring-inset", big ? "px-3.5 py-3" : "px-3 py-2")}>
+        <p className="flex items-center gap-1.5 text-xs text-sea-800">
+          <Package className="size-3.5 shrink-0" aria-hidden />
+          {supplier ? "Caisses à rendre" : "Caisses pas revenues"}
+        </p>
+        <p className={cn("font-bold tracking-tight text-sea-900 tabular", value)}>{crates(crateCount)}</p>
+      </div>
+    </div>
+  );
+}
+
+function KindIcon({ kind, className }: { kind: Kind; className?: string }) {
+  return (
+    <span className={cn("grid size-9 shrink-0 place-items-center rounded-xl text-white", kind === "supplier" ? "bg-navy-900" : "bg-sea-600", className)}>
+      {kind === "supplier" ? <Anchor className="size-[18px]" aria-hidden /> : <Truck className="size-[18px]" aria-hidden />}
+    </span>
+  );
+}
+
+/** Every season, in progress first: suppliers and sellers closed on the same day share one season. */
+function seasonOptions(state: State) {
+  const all = [...seasons(state, "supplier"), ...seasons(state, "seller")];
+  const ends = [...new Set(all.filter((x) => x.end).map((x) => x.end!))].sort().reverse();
+  const label = (end: Day | null) => {
+    const starts = all.filter((x) => x.end === end).map(startOf).filter((d): d is Day => d !== null).sort();
+    return end ? period(starts[0] ?? null, end) : `En cours · ${period(starts[0] ?? null, null).toLowerCase()}`;
+  };
+  return [{ end: null as Day | null, label: label(null) }, ...ends.map((end) => ({ end: end as Day | null, label: label(end) }))];
+}
+
+/** "Saison : [▾]" — pick a season, the page shows that one. */
+function SeasonPicker({ value, onChange }: { value: Day | null; onChange: (end: Day | null) => void }) {
+  const { state } = useStore();
+  const options = seasonOptions(state);
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <label htmlFor="saison" className="text-sm font-semibold text-ink">
+        Saison
+      </label>
+      <Select id="saison" className="min-w-64 font-medium" value={value ?? ""} onChange={(e) => onChange((e.target.value || null) as Day | null)}>
+        {options.map((o) => (
+          <option key={o.end ?? "now"} value={o.end ?? ""}>
+            {o.end ? `${o.label} · clôturée` : o.label}
+          </option>
+        ))}
+      </Select>
+      {value ? (
+        <Badge>
+          <Lock aria-hidden />
+          Clôturée le {dayShort(value)}
+        </Badge>
+      ) : (
+        <Badge tone="success">
+          <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
+          Pas encore clôturée
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+/** The chosen season from the address (?saison=…), the one in progress if absent or unknown. */
+function useSeason() {
   const { state } = useStore();
   const [params, setParams] = useSearchParams();
-  const kind: Kind = params.get("type") === "vendeurs" ? "seller" : "supplier";
-  const parties = kind === "supplier" ? state.suppliers : state.sellers;
-  const rows = parties
-    .map((p) => ({ ...p, sum: summarize(state, kind, p.id, null, null), last: lastClosing(state, kind, p.id) }))
-    .sort((a, b) => b.sum.money - a.sum.money);
-  const total = rows.reduce((a, r) => a + r.sum.money, 0);
-  const c = crateTracker(state);
+  const asked = params.get("saison");
+  const end = seasonOptions(state).some((o) => o.end === asked) ? (asked as Day) : null;
+  const set = (patch: Record<string, string | null>) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(patch)) if (v) next.set(k, v); else next.delete(k);
+    setParams(next, { replace: true });
+  };
+  return { end, params, set };
+}
 
+export function AccountsPage() {
+  const c = crateTracker(useStore().state);
+  const { end, set } = useSeason();
   return (
     <div className="animate-fade-up space-y-5">
-      <PageTitle title="Comptes" subtitle="Ce qui reste à payer ou à recevoir. Un paiement ne change jamais le gain." />
-      <Tabs
-        label="Type de compte"
-        value={kind}
-        onChange={(k) => setParams(k === "seller" ? { type: "vendeurs" } : {}, { replace: true })}
-        options={[
-          { id: "supplier", label: "Fournisseurs" },
-          { id: "seller", label: "Vendeurs" },
-        ]}
-      />
+      <PageTitle title="Comptes" subtitle="Choisissez une saison. Touchez Fournisseurs ou Vendeurs pour voir tout l'historique." />
 
-      <Section
-        title={kind === "supplier" ? "Total à payer aux fournisseurs" : "Total à recevoir des vendeurs"}
-        subtitle={kind === "seller" ? "Seulement les ventes dont l'argent est déjà saisi" : undefined}
-      >
-        <p className="text-3xl font-bold tracking-tight text-ink tabular">{dh(total)}</p>
-      </Section>
+      <Card className="p-4">
+        <SeasonPicker value={end} onChange={(e) => set({ saison: e })} />
+      </Card>
 
-      <div className="grid gap-3 md:grid-cols-2">
-        {rows.map((r) => (
-          <Link
-            key={r.id}
-            to={`/comptes/${kind === "supplier" ? "fournisseur" : "vendeur"}/${r.id}`}
-            className="rounded-card border border-border/80 bg-surface p-4 shadow-card transition-shadow hover:shadow-lift"
-          >
-            <div className="flex items-center gap-3">
-              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-sea-50 font-semibold text-sea-800 ring-1 ring-sea-100 ring-inset">
-                {r.name.slice(0, 1).toUpperCase()}
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold text-ink">{r.name}</p>
-                <p className="text-xs text-ink-muted">{r.last ? `Dernière clôture : ${dayShort(r.last.date)}` : "Jamais clôturé"}</p>
-              </div>
-              <ChevronRight className="size-4 text-mist-400" aria-hidden />
-            </div>
-            <div className="mt-3 flex flex-wrap items-end justify-between gap-2 border-t border-border/70 pt-3 text-xs text-ink-muted">
-              <span>
-                {moneyText(kind, r.sum.money)}
-                <span className="block text-lg font-semibold text-ink tabular">{dh(Math.abs(r.sum.money))}</span>
-              </span>
-              <span className="text-right">
-                {kind === "supplier" ? "À rendre" : "Pas revenues"}
-                <span className="block text-lg font-semibold text-ink tabular">{crates(r.sum.crates)}</span>
-              </span>
-            </div>
-          </Link>
-        ))}
+      <div className="grid divide-y-2 divide-mist-200 lg:grid-cols-2 lg:divide-x-2 lg:divide-y-0">
+        <SeasonColumn kind="supplier" end={end} />
+        <SeasonColumn kind="seller" end={end} />
       </div>
-      {rows.length === 0 && (
-        <Empty
-          icon={Wallet}
-          title="Aucun compte"
-          action={
-            <Link to="/listes" className="font-medium text-sea-700 underline">
-              Ajouter dans Listes
-            </Link>
-          }
-        />
-      )}
 
-      <Section title="Où sont les caisses ?" subtitle={`${crates(c.owed)} à rendre aux fournisseurs, tous comptes confondus`}>
+      <Section title="Où sont les caisses ?" subtitle={`Aujourd'hui · ${crates(c.owed)} à rendre aux fournisseurs, tous comptes confondus`}>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Tile icon={Anchor} label="Pleines, en stock" value={c.inStock} />
           <Tile icon={Truck} label="Avec les vendeurs" value={c.withSellers} sub="retour pas encore saisi" />
@@ -104,6 +160,333 @@ export function AccountsPage() {
         </div>
       </Section>
     </div>
+  );
+}
+
+function SeasonColumn({ kind, end }: { kind: Kind; end: Day | null }) {
+  const { state } = useStore();
+  const supplier = kind === "supplier";
+  const parties = supplier ? state.suppliers : state.sellers;
+  const season = seasons(state, kind).find((x) => x.end === end);
+  const rows = (season?.parts ?? [])
+    .map((p) => {
+      const from = end ? (state.closings.find((c) => c.kind === kind && c.partyId === p.partyId && c.date === end)?.from ?? null) : (lastClosing(state, kind, p.partyId)?.date ?? null);
+      return { ...p, name: parties.find((x) => x.id === p.partyId)?.name ?? "?", start: from ? addDays(from, 1) : (p.entries[0]?.date ?? null) };
+    })
+    .sort((a, b) => b.summary.money - a.summary.money);
+  const t = totals(season?.parts ?? []);
+
+  return (
+    <section aria-labelledby={`col-${kind}`} className="min-w-0 space-y-3 py-5 first:pt-0 last:pb-0 lg:px-5 lg:py-0 lg:first:pl-0 lg:last:pr-0">
+      <Link
+        to={`/comptes/${SLUG[kind]}${end ? `?saison=${end}` : ""}`}
+        className="-mx-2 flex items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors hover:bg-mist-100"
+      >
+        <KindIcon kind={kind} />
+        <span className="min-w-0 flex-1">
+          <span id={`col-${kind}`} className="block text-lg font-semibold tracking-tight text-ink">{TITLE[kind]}</span>
+          <span className="block text-xs text-ink-muted">{supplier ? "Ce que vous leur devez" : "Ce qu'ils vous doivent"}</span>
+        </span>
+        <span className="flex items-center gap-0.5 text-sm font-medium text-sea-700">
+          Historique
+          <ChevronRight className="size-4" aria-hidden />
+        </span>
+      </Link>
+
+      <Card className="p-4 sm:p-5">
+        {!season ? (
+          <Note>{TITLE[kind]} : pas clôturés ce jour-là.</Note>
+        ) : (
+          <>
+            <Figures kind={kind} money={t.money} crateCount={t.crates} size="lg" />
+            <p className="mt-2 text-xs text-ink-muted tabular">
+              Reporté {dh(t.openingMoney)} · {supplier ? "achats" : "ventes"} {dh(t.moneyIn)} · {supplier ? "versé" : "reçu"} {dh(t.moneyOut)}
+              {!supplier && !end && " · seulement l'argent des ventes déjà saisi"}
+            </p>
+            <ul className="mt-3 divide-y divide-border/70">
+              {rows.map((r) => (
+                <li key={r.partyId}>
+                  <Link
+                    to={`/comptes/${SLUG[kind]}?compte=${r.partyId}${end ? `&saison=${end}` : ""}`}
+                    className="-mx-2 flex items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-mist-50"
+                  >
+                    <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-mist-100 font-semibold text-ink-soft">{r.name.slice(0, 1).toUpperCase()}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-ink">{r.name}</span>
+                      <span className="block text-xs text-ink-muted">{period(r.start, end)}</span>
+                    </span>
+                    <span className="text-right tabular">
+                      <span className="block text-sm font-semibold text-navy-950">{dh(Math.abs(r.summary.money))}</span>
+                      <span className="block text-xs font-medium text-sea-800">{crates(r.summary.crates)}</span>
+                    </span>
+                    <ChevronRight className="size-4 shrink-0 text-mist-400" aria-hidden />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            {rows.length === 0 && (
+              <Empty icon={Wallet} title="Aucun compte" action={<Link to="/listes" className="font-medium text-sea-700 underline">Ajouter dans Listes</Link>} />
+            )}
+          </>
+        )}
+      </Card>
+    </section>
+  );
+}
+
+/* ───────────── All suppliers, or all sellers: history of one season ───────────── */
+
+export function KindPage({ kind }: { kind: Kind }) {
+  const { state } = useStore();
+  const { end, params, set } = useSeason();
+  const parties = kind === "supplier" ? state.suppliers : state.sellers;
+  const who = parties.some((p) => p.id === params.get("compte")) ? params.get("compte")! : "all";
+  const season = seasons(state, kind).find((x) => x.end === end);
+  const name = (id: string) => parties.find((p) => p.id === id)?.name ?? "?";
+
+  return (
+    <div className="animate-fade-up space-y-5">
+      <PageTitle back={{ to: `/comptes${end ? `?saison=${end}` : ""}`, label: "Comptes" }} title={TITLE[kind]} subtitle="Choisissez une saison et un compte" />
+      <Card className="space-y-3 p-4">
+        <SeasonPicker value={end} onChange={(e) => set({ saison: e })} />
+        {parties.length > 1 && (
+          <Tabs
+            label="Compte"
+            value={who}
+            onChange={(v) => set({ compte: v === "all" ? null : v })}
+            options={[{ id: "all", label: "Tous" }, ...parties.map((p) => ({ id: p.id, label: p.name }))]}
+          />
+        )}
+      </Card>
+      {who !== "all" && (
+        <Link to={`/comptes/${kind === "supplier" ? "fournisseur" : "vendeur"}/${who}`} className={buttonClasses("secondary", "md", "w-full sm:w-auto")}>
+          <Wallet aria-hidden />
+          Ouvrir le compte de {name(who)}
+        </Link>
+      )}
+      {season ? (
+        <SeasonCard
+          key={`${season.end ?? "now"}-${who}`}
+          kind={kind}
+          season={season}
+          parts={season.parts.filter((p) => who === "all" || p.partyId === who)}
+          showNames={who === "all"}
+          name={name}
+        />
+      ) : (
+        <Note>{TITLE[kind]} : pas clôturés ce jour-là.</Note>
+      )}
+    </div>
+  );
+}
+
+function SeasonCard({ kind, season, parts, showNames, name }: {
+  kind: Kind;
+  season: Season;
+  parts: SeasonPart[];
+  showNames: boolean;
+  name: (id: string) => string;
+}) {
+  const supplier = kind === "supplier";
+  const t = totals(parts);
+  const slug = supplier ? "fournisseur" : "vendeur";
+  const current = season.end === null;
+
+  if (parts.length === 0) return <Note>Ce compte n'a pas été clôturé ce jour-là.</Note>;
+  return (
+    <>
+      <Card className="p-4 sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="font-semibold text-ink">{period(startOf(season), season.end)}</p>
+          {current ? (
+            <Badge tone="success">
+              <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
+              En cours
+            </Badge>
+          ) : (
+            <Badge>
+              <Lock aria-hidden />
+              Clôturée le {dayShort(season.end!)}
+            </Badge>
+          )}
+        </div>
+        <Figures kind={kind} money={t.money} crateCount={t.crates} />
+        <div className="mt-3 grid gap-x-8 sm:grid-cols-2">
+          <div>
+            <Line label="Reporté de la saison d'avant">{dh(t.openingMoney)}</Line>
+            <Line label={supplier ? "Achats" : "Ventes"}>{signed(t.moneyIn)}</Line>
+            <Line label={supplier ? "Argent versé" : "Argent reçu"}>{signed(-t.moneyOut)}</Line>
+          </div>
+          <div>
+            <Line label="Caisses reportées">{t.openingCrates}</Line>
+            <Line label={supplier ? "Caisses prises" : "Caisses parties"}>{sumCrates(parts, "in")}</Line>
+            <Line label={supplier ? "Caisses rendues" : "Caisses revenues"}>{sumCrates(parts, "out")}</Line>
+          </div>
+        </div>
+        {showNames && parts.length > 1 && (
+          <ul className="mt-3 divide-y divide-border/70 border-t border-border/70">
+            {parts.map((p) => (
+              <li key={p.partyId}>
+                <Link to={`/comptes/${slug}/${p.partyId}`} className="flex items-center justify-between gap-3 py-2 text-sm hover:underline">
+                  <span className="min-w-0 truncate font-medium text-ink">{name(p.partyId)}</span>
+                  <span className="text-right tabular">
+                    <span className="font-semibold text-navy-950">{dh(Math.abs(p.summary.money))}</span>
+                    <span className="ml-2 text-xs font-medium text-sea-800">{crates(p.summary.crates)}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <History kind={kind} parts={parts} showNames={showNames} name={name} />
+    </>
+  );
+}
+
+const sumCrates = (parts: SeasonPart[], way: "in" | "out") => {
+  const n = parts.reduce((a, p) => a + (way === "in" ? p.summary.cratesIn : p.summary.cratesOut), 0);
+  return n ? `${way === "in" ? "+" : "−"}${n}` : 0;
+};
+
+/* ───────────── History: one clear line per operation ───────────── */
+
+type OpType = Entry["type"];
+type Filter = "all" | OpType;
+/** What each kind of operation is called, and how it looks. Same words everywhere. */
+const OPS: Record<Kind, { id: OpType; label: string; one: string; many: string }[]> = {
+  supplier: [
+    { id: "bon", label: "Achats", one: "achat", many: "achats" },
+    { id: "payment", label: "Argent versé", one: "versement", many: "versements" },
+    { id: "crates", label: "Caisses rendues", one: "retour de caisses", many: "retours de caisses" },
+  ],
+  seller: [
+    { id: "truck", label: "Ventes", one: "vente", many: "ventes" },
+    { id: "payment", label: "Argent reçu", one: "paiement reçu", many: "paiements reçus" },
+  ],
+};
+const LOOK: Record<OpType, { icon: React.ElementType; box: string; amount: string }> = {
+  bon: { icon: Anchor, box: "bg-navy-50 text-navy-800 ring-navy-100", amount: "text-navy-950" },
+  truck: { icon: Truck, box: "bg-navy-50 text-navy-800 ring-navy-100", amount: "text-navy-950" },
+  payment: { icon: HandCoins, box: "bg-emerald-50 text-emerald-800 ring-emerald-100", amount: "text-emerald-800" },
+  crates: { icon: PackageCheck, box: "bg-sea-50 text-sea-800 ring-sea-100", amount: "text-sea-900" },
+};
+
+type Op = Entry & { partyId: string; seq: number };
+
+function History({ kind, parts, showNames, name }: { kind: Kind; parts: SeasonPart[]; showNames: boolean; name: (id: string) => string }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const types = OPS[kind];
+
+  // Newest on top; same-day operations keep their order, reversed.
+  let seq = 0;
+  const all: Op[] = parts.flatMap((p) => p.entries.map((e) => ({ ...e, partyId: p.partyId, seq: seq++ })));
+  all.sort((a, b) => b.date.localeCompare(a.date) || b.seq - a.seq);
+  const ops = filter === "all" ? all : all.filter((e) => e.type === filter);
+  const days = [...new Set(ops.map((e) => e.date))];
+  const count = (id: OpType) => all.filter((e) => e.type === id).length;
+  const chosen = types.find((x) => x.id === filter);
+  const total = chosen ? ops.reduce((a, e) => a + (e.type === "crates" ? e.cratesOut : e.moneyIn + e.moneyOut), 0) : 0;
+
+  return (
+    <Card className="p-4 sm:p-5">
+      <h2 className="text-[15px] font-semibold tracking-tight text-ink">Historique</h2>
+      <p className="mt-0.5 mb-3 text-[13px] text-ink-muted">Du plus récent au plus ancien. Choisissez ce que vous cherchez :</p>
+      <div role="group" aria-label="Type d'opération" className="flex flex-wrap gap-2">
+        {[{ id: "all" as Filter, label: "Tout", n: all.length }, ...types.map((x) => ({ id: x.id as Filter, label: x.label, n: count(x.id) }))].map((o) => {
+          const Icon = o.id === "all" ? null : LOOK[o.id as OpType].icon;
+          return (
+            <button
+              key={o.id}
+              type="button"
+              aria-pressed={filter === o.id}
+              onClick={() => setFilter(o.id)}
+              className={cn(
+                "inline-flex h-10 items-center gap-2 rounded-full border px-3.5 text-sm font-medium transition-colors",
+                filter === o.id ? "border-navy-900 bg-navy-900 text-white" : "border-border bg-surface text-ink-soft hover:bg-mist-50 hover:text-ink",
+              )}
+            >
+              {Icon && <Icon className="size-4" aria-hidden />}
+              {o.label}
+              <span className={cn("rounded-full px-1.5 text-xs tabular", filter === o.id ? "bg-white/20" : "bg-mist-100")}>{o.n}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {chosen && ops.length > 0 && (
+        <p className="mt-3 rounded-xl bg-mist-50 px-3.5 py-2.5 text-sm text-ink-soft">
+          {ops.length} {ops.length > 1 ? chosen.many : chosen.one} ·{" "}
+          <b className="font-semibold text-ink tabular">{chosen.id === "crates" ? crates(total) : dh(total)}</b> au total
+        </p>
+      )}
+
+      {ops.length === 0 ? (
+        <p className="mt-4 text-sm text-ink-muted">Rien de ce type dans cette saison.</p>
+      ) : (
+        <div className="mt-4 space-y-4">
+          {days.map((d) => (
+            <div key={d}>
+              <p className="mb-1.5 text-[13px] font-semibold text-ink-soft first-letter:uppercase">{dayLong(d)}</p>
+              <ul className="space-y-2">
+                {ops
+                  .filter((e) => e.date === d)
+                  .map((e) => (
+                    <OperationRow key={e.id} kind={kind} op={e} who={showNames ? name(e.partyId) : null} />
+                  ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function OperationRow({ kind, op: e, who }: { kind: Kind; op: Op; who: string | null }) {
+  const supplier = kind === "supplier";
+  const look = LOOK[e.type];
+  const to = e.type === "bon" ? `/achats/${e.id}` : e.type === "truck" ? `/camions/${e.id}` : null;
+  const noMoney = e.type === "truck" && e.detail === "Argent à saisir";
+
+  // In plain words: what happened, and what it did to the account.
+  const title =
+    e.type === "bon" ? `Achat ${e.label}` : e.type === "truck" ? `Vente ${e.label}` : e.type === "payment" ? (supplier ? "Argent versé" : "Argent reçu") : "Caisses rendues";
+  const detail =
+    e.type === "bon" ? `${crates(e.cratesIn)} prises`
+    : e.type === "truck" ? `${crates(e.cratesIn)} parties${e.cratesOut ? ` · ${e.cratesOut} revenues` : " · retour à saisir"}`
+    : e.type === "payment" ? e.detail
+    : e.detail;
+  const amount = e.type === "crates" ? crates(e.cratesOut) : noMoney ? "À saisir" : dh(e.moneyIn + e.moneyOut);
+  const effect =
+    e.type === "bon" ? "à payer en plus"
+    : e.type === "truck" ? (noMoney ? "argent pas encore saisi" : "à recevoir en plus")
+    : e.type === "payment" ? (supplier ? "payé, la dette baisse" : "reçu, la dette baisse")
+    : "rendues au fournisseur";
+  const Icon = look.icon;
+
+  return (
+    <li className="rounded-xl border border-border/80 bg-surface">
+      <div className="flex items-start gap-3 p-3">
+        <span className={cn("grid size-10 shrink-0 place-items-center rounded-xl ring-1 ring-inset", look.box)}>
+          <Icon className="size-[18px]" aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          {to ? (
+            <Link to={to} className="text-sm font-semibold text-ink underline decoration-mist-300 underline-offset-2">
+              {title}
+            </Link>
+          ) : (
+            <p className="text-sm font-semibold text-ink">{title}</p>
+          )}
+          <p className="text-xs break-words text-ink-muted">{[who, detail].filter(Boolean).join(" · ")}</p>
+        </div>
+        <div className="shrink-0 text-right">
+          <p className={cn("text-base font-bold tabular", noMoney ? "text-amber-800" : look.amount)}>{amount}</p>
+          <p className="text-xs text-ink-muted">{effect}</p>
+        </div>
+      </div>
+    </li>
   );
 }
 
@@ -126,7 +509,7 @@ export function AccountPage({ kind }: { kind: Kind }) {
   return (
     <div className="animate-fade-up space-y-5">
       <PageTitle
-        back={{ to: supplier ? "/comptes" : "/comptes?type=vendeurs", label: supplier ? "Fournisseurs" : "Vendeurs" }}
+        back={{ to: `/comptes/${SLUG[kind]}?compte=${id}`, label: TITLE[kind] }}
         title={party.name}
         subtitle={supplier ? "Compte fournisseur" : "Compte vendeur"}
       />

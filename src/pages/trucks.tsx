@@ -1,14 +1,15 @@
 import { useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
-import { Check, Package, PackageOpen, Pencil, Plus, ReceiptText, RotateCcw, Trash2, Truck as TruckIcon } from "lucide-react";
-import { LinkComment, TruckRow, hasOtherDay, originText } from "@/components/bits";
+import { Check, ClipboardList, Package, PackageOpen, Pencil, Plus, ReceiptText, RotateCcw, Trash2, Truck as TruckIcon } from "lucide-react";
+import { LinkComment, LoadTruckButton, TruckRow, hasOtherDay, originText } from "@/components/bits";
+import { OrdersSection } from "@/components/orders";
 import {
   Badge, Button, ConfirmButton, Empty, Errors, Field, FormBadge, Gain, Input, Line, Note, NumInput, PageTitle, Section, Select,
   StatusBadge, Tabs, buttonClasses,
 } from "@/components/ui";
 import {
-  type Available, deleteTruck, isLocked, miniStock, r3, saveCosts, saveReturn, saveTruck, suggestCrates, suggestLoads,
-  truckEditable, truckStats, truckTodo,
+  type Available, deleteTruck, isLocked, miniStock, r2, r3, saveCosts, saveReturn, saveTruck, suggestCrates, suggestLoads,
+  openTrip, orderLoads, orderTotal, truckEditable, truckStats, truckTodo,
 } from "@/data/logic";
 import { CITIES } from "@/data/seed";
 import { useNames, useStore } from "@/data/store";
@@ -17,7 +18,7 @@ import { crates, dayLong, dayShort, dh, isDay, n1, parse, parse0, perUnit, qty, 
 import { cn } from "@/lib/utils";
 
 export function TrucksPage() {
-  const { state } = useStore();
+  const { state, today } = useStore();
   const [tab, setTab] = useState<"todo" | "all">("todo");
   const [limit, setLimit] = useState(12);
   const all = [...state.trucks].sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
@@ -28,12 +29,7 @@ export function TrucksPage() {
       <PageTitle
         title="Camions"
         subtitle="Un camion va dans une seule ville. Chaque camion est une vente."
-        action={
-          <Link to="/camions/nouveau" className={buttonClasses("primary")}>
-            <Plus aria-hidden />
-            Charger un camion
-          </Link>
-        }
+        action={<LoadTruckButton day={today} />}
       />
       <Tabs
         label="Filtrer les camions"
@@ -81,19 +77,52 @@ function TruckForm({ truck }: { truck?: Truck }) {
   const [date, setDate] = useState(truck?.date ?? (isDay(asked) && asked <= today ? asked : today));
   const [sellerId, setSeller] = useState(truck?.sellerId ?? "");
   const [city, setCity] = useState(truck?.city ?? "");
+  const trip = sellerId ? openTrip(state, sellerId, truck?.id) : null;
   const [errors, setErrors] = useState<string[]>([]);
-  /** What is taken from each purchase (lot id → typed values). */
-  const [picks, setPicks] = useState<Record<string, Pick>>(() =>
-    Object.fromEntries((truck?.loads ?? []).map((l) => [l.lotId, { qty: toText(l.qty), crates: toText(l.crates) }])),
+  /** Customer orders sent with this truck (ticked). Their fish is loaded automatically. */
+  const waiting = state.orders.filter((o) => o.truckId === null || (truck && o.truckId === truck.id));
+  const [orderIds, setOrderIds] = useState<string[]>(() => state.orders.filter((o) => truck && o.truckId === truck.id).map((o) => o.id));
+  const stock = useMemo(() => (isDay(date) ? miniStock(state, date, truck?.id) : []), [state, date, truck?.id]);
+  const forOrders = useMemo(
+    () => orderLoads(stock, orderIds.map((oid) => state.orders.find((o) => o.id === oid)!).filter(Boolean)),
+    [stock, orderIds, state.orders],
   );
+  /** What is taken from each purchase on top of the orders (lot id → typed values). */
+  const [picks, setPicks] = useState<Record<string, Pick>>(() => {
+    // Editing: what was loaded, minus what the orders take.
+    const first = orderLoads(stock, state.orders.filter((o) => truck && o.truckId === truck.id)).taken;
+    return Object.fromEntries(
+      (truck?.loads ?? []).flatMap((l) => {
+        const t = first.get(l.lotId);
+        const q = r3(l.qty - (t?.qty ?? 0));
+        return q > 0 ? [[l.lotId, { qty: toText(q), crates: toText(l.crates - (t?.crates ?? 0)) }]] : [];
+      }),
+    );
+  });
   /** Text typed in a product's total box (kept as typed). */
   const [totals, setTotals] = useState<Record<string, string>>({});
+  /** Fish kept for orders not ticked here. */
+  const others = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of waiting.filter((x) => !orderIds.includes(x.id)))
+      for (const l of o.lines) map.set(l.productId, r3((map.get(l.productId) ?? 0) + l.qty));
+    return map;
+  }, [waiting, orderIds]);
 
+  // The mini stock shows what is left once the ticked orders are loaded.
   const groups = useMemo(() => {
     const map = new Map<string, Available[]>();
-    for (const a of isDay(date) ? miniStock(state, date, truck?.id) : []) map.set(a.lot.productId, [...(map.get(a.lot.productId) ?? []), a]);
+    for (const a of stock) {
+      const t = forOrders.taken.get(a.lot.id);
+      const free = { ...a, left: r3(a.left - (t?.qty ?? 0)), cratesLeft: a.cratesLeft - (t?.crates ?? 0) };
+      if (free.left > 0) map.set(a.lot.productId, [...(map.get(a.lot.productId) ?? []), free]);
+    }
     return [...map].sort(([a], [b]) => names.product(a).localeCompare(names.product(b), "fr"));
-  }, [state, date, truck?.id, names]);
+  }, [stock, forOrders, names]);
+  const toggle = (oid: string) => {
+    setTotals({});
+    setOrderIds((ids) => (ids.includes(oid) ? ids.filter((x) => x !== oid) : [...ids, oid]));
+  };
 
   const take = (a: Available) => {
     const p = picks[a.lot.id];
@@ -129,21 +158,29 @@ function TruckForm({ truck }: { truck?: Truck }) {
   };
 
   const taken = groups.flatMap(([, list]) => list.map((a) => ({ a, ...take(a) })));
-  const loadCrates = taken.reduce((x, t) => x + (t.crates || 0), 0);
-  const stockCrates = taken.reduce((x, t) => x + t.a.cratesLeft, 0);
+  const orderCrates = [...forOrders.taken.values()].reduce((x, l) => x + l.crates, 0);
+  const loadCrates = taken.reduce((x, t) => x + (t.crates || 0), 0) + orderCrates;
+  const stockCrates = stock.reduce((x, a) => x + a.cratesLeft, 0);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     // Wanting more than what's available must be said, not silently cut.
     const over = groups.flatMap(([id, list]) => {
       const wanted = parse(totals[id] ?? "");
-      const left = r3(list.reduce((x, a) => x + a.left, 0));
+      const left = Math.max(0, r3(list.reduce((x, a) => x + a.left, 0) - (others.get(id) ?? 0)));
       if (Number.isNaN(wanted)) return [`${names.product(id)} : quantité invalide.`];
       return wanted !== null && wanted > left ? [`${names.product(id)} : seulement ${qty(left, list[0]!.lot.form)} disponibles.`] : [];
     });
     if (over.length) return setErrors(over);
-    const loads = taken.filter((t) => t.qty > 0 || Number.isNaN(t.qty)).map((t) => ({ lotId: t.a.lot.id, qty: t.qty, crates: t.crates }));
-    const res = run((s) => saveTruck(s, { id: truck?.id, date, sellerId, city, loads }, today));
+    // Ordered fish + what was picked, one line per purchase.
+    const merged = new Map<string, { lotId: string; qty: number; crates: number }>();
+    for (const l of forOrders.taken.values()) merged.set(l.lotId, { ...l });
+    for (const t of taken.filter((x) => x.qty > 0 || Number.isNaN(x.qty))) {
+      const m = merged.get(t.a.lot.id);
+      merged.set(t.a.lot.id, { lotId: t.a.lot.id, qty: r3((m?.qty ?? 0) + t.qty), crates: (m?.crates ?? 0) + t.crates });
+    }
+    const loads = [...merged.values()];
+    const res = run((s) => saveTruck(s, { id: truck?.id, date, sellerId, city, loads, orderIds }, today));
     setErrors(res.errors);
     if (res.errors.length === 0) navigate(`/camions/${res.id}`, { replace: Boolean(truck) });
   };
@@ -164,6 +201,7 @@ function TruckForm({ truck }: { truck?: Truck }) {
               {state.sellers.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.name}
+                  {openTrip(state, v.id, truck?.id) ? " · en voyage" : ""}
                 </option>
               ))}
             </Select>
@@ -188,17 +226,87 @@ function TruckForm({ truck }: { truck?: Truck }) {
             />
           </Field>
         </div>
+        {trip && (
+          <Note tone="warning" className="mt-3">
+            <span>
+              <b className="font-semibold">{names.seller(sellerId)} est déjà en voyage</b> : camion <span className="whitespace-nowrap">{trip.number}</span> parti
+              le {dayShort(trip.date)} vers {trip.city}, retour pas encore saisi. Vous pouvez quand même charger ce camion
+              (par exemple s'il prépare son prochain voyage).
+            </span>
+          </Note>
+        )}
       </Section>
+
+      {waiting.length > 0 && (
+        <Section
+          title="Commandes à envoyer"
+          subtitle="Cochez les commandes de clients qui partent avec ce camion. Leur poisson est chargé tout seul."
+          action={<Badge tone="accent"><ClipboardList aria-hidden />{orderIds.length} / {waiting.length} cochée{orderIds.length > 1 ? "s" : ""}</Badge>}
+        >
+          <ul className="space-y-2.5">
+            {waiting.map((o) => {
+              const on = orderIds.includes(o.id);
+              const short = on && forOrders.short.has(o.id);
+              const bonOf = o.bonId ? state.bons.find((b) => b.id === o.bonId) : undefined;
+              return (
+                <li key={o.id}>
+                  <label
+                    className={cn(
+                      "flex cursor-pointer items-start gap-3 rounded-xl border-2 p-3.5 transition-colors",
+                      on ? (short ? "border-rose-300 bg-rose-50/50" : "border-navy-900 bg-navy-50/50") : "border-border bg-surface hover:bg-mist-50",
+                    )}
+                  >
+                    <input type="checkbox" checked={on} onChange={() => toggle(o.id)} className="mt-1 size-5 shrink-0 accent-navy-900" />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+                        <span className="font-semibold text-ink">{state.customers.find((c) => c.id === o.customerId)?.name}</span>
+                        <span className="font-bold text-navy-950 tabular">{dh(orderTotal(o))}</span>
+                      </span>
+                      <span className="block text-xs text-ink-muted">
+                        {o.number}
+                        {bonOf ? ` · de l'achat ${bonOf.number} (${dayShort(bonOf.date)})` : ""}
+                      </span>
+                      <span className="mt-1 block text-[13px] text-ink-soft">
+                        {o.lines.map((l) => `${qty(l.qty, state.products.find((p) => p.id === l.productId)?.form ?? "crate")} ${names.product(l.productId)}`).join(" · ")}
+                      </span>
+                      {on && !short && (
+                        <span className="mt-1.5 block text-xs font-medium text-navy-800">
+                          Chargé pour cette commande :{" "}
+                          {(forOrders.perOrder.get(o.id) ?? [])
+                            .map((l) => {
+                              const a = stock.find((x) => x.lot.id === l.lotId)!;
+                              return `${qty(l.qty, a.lot.form)} de l'achat du ${dayShort(a.bon.date)}`;
+                            })
+                            .join(", ")}
+                        </span>
+                      )}
+                      {short && (
+                        <span className="mt-1.5 block text-xs font-medium text-rose-700">
+                          Pas assez de poisson à cette date pour cette commande. Changez la date de départ.
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
 
       <Section
         title="Mini-stock"
-        subtitle={isDay(date) ? `Poisson acheté jusqu'au ${dayShort(date)} et pas encore envoyé` : "Choisissez la date de départ"}
-        action={<Badge tone="accent"><Package aria-hidden />{crates(stockCrates)} disponibles</Badge>}
+        subtitle={
+          isDay(date)
+            ? `Poisson acheté jusqu'au ${dayShort(date)} et pas encore envoyé${orderIds.length ? ", sans les commandes cochées" : ""}. Choisissez les caisses en plus.`
+            : "Choisissez la date de départ"
+        }
+        action={<Badge tone="accent"><Package aria-hidden />{crates(groups.reduce((x, [, l]) => x + l.reduce((y, a) => y + a.cratesLeft, 0), 0))} disponibles</Badge>}
       >
         {groups.length === 0 ? (
           <Empty
             icon={PackageOpen}
-            title="Aucun poisson disponible à cette date"
+            title={orderIds.length ? "Plus rien en dehors des commandes" : "Aucun poisson disponible à cette date"}
             body="Créez d'abord un bon d'achat, ou changez la date de départ."
             action={<Link to={`/achats/nouveau?d=${isDay(date) ? date : today}`} className={buttonClasses("accent")}>Nouveau bon d'achat</Link>}
           />
@@ -206,7 +314,8 @@ function TruckForm({ truck }: { truck?: Truck }) {
           <ul className="space-y-3">
             {groups.map(([productId, list]) => {
               const form = list[0]!.lot.form;
-              const left = r3(list.reduce((x, a) => x + a.left, 0));
+              const kept = others.get(productId) ?? 0;
+              const left = Math.max(0, r3(list.reduce((x, a) => x + a.left, 0) - kept));
               const total = totalOf(list);
               const rest = r3(left - total);
               return (
@@ -228,8 +337,13 @@ function TruckForm({ truck }: { truck?: Truck }) {
                     </Button>
                   </div>
                   <p className={cn("mt-1.5 text-xs font-medium", rest < 0 ? "text-rose-700" : "text-ink-muted")}>
-                    {rest < 0 ? `${qty(-rest, form)} de trop` : `Reste après ce camion : ${qty(rest, form)}`}
+                    {rest < 0 ? `${qty(-rest, form)} de trop` : `Reste après ce camion : ${qty(rest + kept, form)}`}
                   </p>
+                  {kept > 0 && (
+                    <p className="mt-1 text-xs font-medium text-amber-800">
+                      {qty(kept, form)} gardés pour des commandes pas cochées : ils ne peuvent pas partir sans leur commande.
+                    </p>
+                  )}
 
                   <div className="mt-3 border-t border-border pt-3">
                     <p className="mb-2 text-xs font-semibold text-ink-soft">Pris dans quel achat ? (le plus ancien d'abord, modifiable)</p>
@@ -283,6 +397,12 @@ function TruckForm({ truck }: { truck?: Truck }) {
       <div className="sticky bottom-[4.5rem] z-10 rounded-2xl border border-border bg-surface/95 p-3.5 shadow-lift backdrop-blur lg:bottom-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex gap-6">
+            {orderCrates > 0 && (
+              <p className="text-xs text-ink-muted">
+                Commandes
+                <span className="block text-xl font-semibold text-navy-900 tabular">{crates(orderCrates)}</span>
+              </p>
+            )}
             <p className="text-xs text-ink-muted">
               Dans ce camion
               <span className="block text-xl font-semibold text-ink tabular">{crates(loadCrates)}</span>
@@ -360,6 +480,7 @@ export function TruckPage() {
 
       <div className="grid items-start gap-5 lg:grid-cols-5">
         <div className="min-w-0 space-y-5 lg:col-span-3">
+          <OrdersSection truck={truck} />
           <ReturnForm key={`r-${truck.id}`} truck={truck} />
           <CostsForm key={`c-${truck.id}`} truck={truck} />
         </div>
@@ -411,22 +532,35 @@ function ReturnForm({ truck }: { truck: Truck }) {
   const names = useNames();
   const st = truckStats(state, truck);
   const locked = isLocked(state, "seller", truck.sellerId, truck.date);
-  const [rows, setRows] = useState<Record<string, { total: string; lost: string }>>(() =>
-    Object.fromEntries(st.products.map((p) => [p.productId, { total: toText(p.total), lost: p.lost ? toText(p.lost) : "" }])),
+  const [rows, setRows] = useState<Record<string, { price: string; lost: string }>>(() =>
+    Object.fromEntries(st.products.map((p) => [p.productId, { price: toText(p.price), lost: p.lost ? toText(p.lost) : "" }])),
   );
   const [returned, setReturned] = useState(toText(truck.returned));
   const [errors, setErrors] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
   const back = parse(returned);
+  /** Total of what is typed now (null while a price is missing). */
+  const formTotal = st.products.reduce<number | null>((a, p) => {
+    const r = rows[p.productId]!;
+    const rest = r3(p.qty - (parse0(r.lost) || 0) - p.ordered);
+    if (a === null) return null;
+    if (rest <= 0) return r2(a + p.orderTotal);
+    const price = parse(r.price);
+    return price === null || !(price >= 0) ? null : r2(a + p.orderTotal + price * rest);
+  }, 0);
+  const ordersOf = (productId: string) =>
+    state.orders
+      .filter((o) => o.truckId === truck.id)
+      .flatMap((o) => o.lines.filter((l) => l.productId === productId).map((l) => ({ ...l, number: o.number, customerId: o.customerId })));
 
-  const update = (id: string, patch: Partial<{ total: string; lost: string }>) => {
+  const update = (id: string, patch: Partial<{ price: string; lost: string }>) => {
     setSaved(false);
     setRows((r) => ({ ...r, [id]: { ...r[id]!, ...patch } }));
   };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const results = Object.fromEntries(
-      Object.entries(rows).map(([id, r]) => [id, { total: parse(r.total), lost: parse0(r.lost) }]),
+      Object.entries(rows).map(([id, r]) => [id, { price: parse(r.price), lost: parse0(r.lost) }]),
     );
     const res = run((s) => saveReturn(s, truck.id, results, back));
     setErrors(res.errors);
@@ -441,37 +575,96 @@ function ReturnForm({ truck }: { truck: Truck }) {
           Retour du vendeur
         </span>
       }
-      subtitle="Ce qu'il envoie sur WhatsApp. Vous pouvez compléter plus tard."
+      subtitle="Pour chaque poisson : combien il a jeté et à quel prix il a vendu. Le total se calcule tout seul."
       action={<StatusBadge done={st.moneyDone && truck.returned !== null} />}
     >
       <form onSubmit={submit} noValidate className="space-y-3">
         {locked && <Note>Le compte de ce vendeur est clôturé pour cette date : le retour ne peut plus changer.</Note>}
         {st.products.map((p) => {
           const r = rows[p.productId]!;
-          const total = parse(r.total);
-          const avg = total !== null && total >= 0 ? total / p.qty : null;
+          const unit = p.form === "kg" ? "kg" : "caisses";
+          const lost = parse0(r.lost);
+          const price = parse(r.price);
+          const own = r3(p.qty - p.ordered);
+          const sold = Number.isFinite(lost) ? r3(own - lost) : NaN;
+          const orders = ordersOf(p.productId);
           return (
             <fieldset key={p.productId} disabled={locked} className="min-w-0 rounded-xl border border-border bg-mist-50/50 p-3.5">
               <legend className="sr-only">{names.product(p.productId)}</legend>
               <p className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2 font-semibold text-ink">
                 {names.product(p.productId)}
-                <span className="text-[13px] font-normal text-ink-soft">{qty(p.qty, p.form)} envoyés</span>
+                <span className="text-[13px] font-normal text-ink-soft">
+                  {qty(p.qty, p.form)} {p.form === "kg" ? "envoyés" : "envoyées"}
+                </span>
               </p>
+              {p.ordered > 0 && (
+                <div className="mb-3 rounded-lg border border-navy-100 bg-navy-50 px-3 py-2 text-sm text-navy-900">
+                  <p className="font-medium">
+                    Commandé par des clients : {qty(p.ordered, p.form)} = <b className="tabular">{dh(p.orderTotal)}</b>
+                  </p>
+                  <ul className="mt-0.5 text-xs text-navy-800">
+                    {orders.map((o) => (
+                      <li key={o.number}>
+                        {o.number} · {state.customers.find((c) => c.id === o.customerId)?.name} : {qty(o.qty, p.form)} × {perUnit(o.price, p.form)}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 text-xs text-navy-800">
+                    {own > 0 ? `Le vendeur vend lui-même le reste : ${qty(own, p.form)}.` : "Tout est commandé : pas de prix à demander au vendeur."}
+                  </p>
+                </div>
+              )}
+              {own > 0 && (
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Total rentré">
-                  <NumInput unit="DH" placeholder="à saisir" value={r.total} onChange={(v) => update(p.productId, { total: v })} />
-                </Field>
                 <Field label="Poisson jeté">
-                  <NumInput unit={p.form === "kg" ? "kg" : "caisses"} value={r.lost} onChange={(v) => update(p.productId, { lost: v })} />
+                  <NumInput unit={unit} placeholder="0" value={r.lost} onChange={(v) => update(p.productId, { lost: v })} />
+                </Field>
+                <Field label={p.ordered > 0 ? (p.form === "kg" ? "Le reste vendu à (le kilo)" : "Le reste vendu à (la caisse)") : p.form === "kg" ? "Vendu à (le kilo)" : "Vendu à (la caisse)"}>
+                  <NumInput
+                    unit={p.form === "kg" ? "DH/kg" : "DH/caisse"}
+                    className={p.form === "crate" ? "pr-20" : undefined}
+                    placeholder="prix"
+                    value={r.price}
+                    onChange={(v) => update(p.productId, { price: v })}
+                  />
                 </Field>
               </div>
-              <p className="mt-2 text-[13px] text-ink-soft">
-                Prix moyen : <b className="font-semibold text-ink tabular">{avg === null ? "—" : perUnit(avg, p.form)}</b>
-                <span className="text-xs text-ink-muted"> (total ÷ quantité envoyée)</span>
-              </p>
+              )}
+              <div className={cn("rounded-lg bg-sea-50 px-3 py-2 text-sm text-sea-900", own > 0 && "mt-3")}>
+                {own <= 0 ? (
+                  <span>
+                    Total : <b className="font-semibold tabular">{dh(p.orderTotal)}</b> (commandes)
+                  </span>
+                ) : !(sold >= 0) ? (
+                  <span className="text-ink-muted">Vérifiez la quantité jetée.</span>
+                ) : sold === 0 ? (
+                  <span>
+                    {p.ordered > 0 ? "Le reste est jeté" : "Tout est jeté"} : <b className="font-semibold tabular">{dh(p.orderTotal)}</b>
+                    {p.ordered > 0 && " (commandes)"}
+                  </span>
+                ) : price === null || !(price >= 0) ? (
+                  <span>
+                    Vendu par le vendeur : <b className="font-semibold">{qty(sold, p.form)}</b> · le total se calcule avec le prix
+                  </span>
+                ) : (
+                  <span>
+                    {p.ordered > 0 && <>Commandes {dh(p.orderTotal)} + </>}
+                    {qty(sold, p.form)} × {perUnit(price, p.form)} ={" "}
+                    <b className="font-semibold tabular">{dh(r2(p.orderTotal + price * sold))}</b>
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-xs text-ink-muted">Acheté en moyenne {perUnit(p.fishCost / p.qty, p.form)}</p>
             </fieldset>
           );
         })}
+
+        <p className="flex items-center justify-between gap-3 rounded-xl bg-navy-900 px-3.5 py-3 text-white">
+          <span className="text-sm">Total des ventes</span>
+          <span className="text-lg font-semibold tabular">
+            {formTotal === null ? "à compléter" : dh(formTotal)}
+          </span>
+        </p>
 
         <fieldset disabled={locked} className="min-w-0 rounded-xl border border-border bg-mist-50/50 p-3.5">
           <legend className="sr-only">Caisses vides</legend>

@@ -1,19 +1,28 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { todayDay } from "@/lib/format";
-import { demoState } from "./seed";
+import { DATA_VERSION, demoState } from "./seed";
 import type { Outcome, State } from "./types";
 
 /**
  * Everything stays in this browser (no server). Entries are kept after a reload
  * or on another day; "Réinitialiser" brings the example back.
  */
-const KEY = "aquacore-maquette2-v1";
+// v3: small, simple example data. Older saved data (v1, v2) is wiped.
+const KEY = "aquacore-maquette2-v3";
+try {
+  for (const old of ["aquacore-maquette2-v1", "aquacore-maquette2-v2"]) localStorage.removeItem(old);
+} catch {
+  /* storage unavailable */
+}
 
 function read(): State | null {
   try {
     const raw = localStorage.getItem(KEY);
     const s = raw ? (JSON.parse(raw) as State) : null;
-    return s && Array.isArray(s.bons) && Array.isArray(s.trucks) ? s : null;
+    const ok = s && Array.isArray(s.bons) && Array.isArray(s.trucks);
+    // Saved from older example data (or by a tab opened before an update): start again.
+    const current = ok && s.version === DATA_VERSION;
+    return current ? s : null;
   } catch {
     return null;
   }

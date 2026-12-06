@@ -12,38 +12,43 @@ export const CITIES = [
   { name: "Béni Mellal", x: 271, y: 179 },
 ];
 
+/** Bump to wipe what browsers saved from older example data. */
+export const DATA_VERSION = 7;
+
 const PRODUCTS = [
-  { id: "merlang", name: "Merlan (G)", form: "crate", buy: 320 },
-  { id: "merlanp", name: "Merlan (P)", form: "crate", buy: 210 },
-  { id: "calamar", name: "Calamar", form: "crate", buy: 540 },
-  { id: "sole", name: "Sole", form: "crate", buy: 610 },
-  { id: "sardine", name: "Sardine", form: "kg", buy: 9 },
-  { id: "crevette", name: "Crevette", form: "kg", buy: 58 },
+  { id: "merlang", name: "Merlan (G)", form: "crate" },
+  { id: "merlanp", name: "Merlan (P)", form: "crate" },
+  { id: "calamar", name: "Calamar", form: "crate" },
+  { id: "sardine", name: "Sardine", form: "kg" },
 ] as const;
 
 /**
- * Example data, built with the app's own rules (an impossible entry would throw).
- * A few weeks of finished days for the analysis, then easy-to-read recent days:
- *   J-4  a normal, finished day
- *   J-3  bought but not sent that day
- *   J-2  a truck mixing the fish of J-3 and J-2
- *   J-1  in progress: money missing for one truck, costs for the other
+ * A small, simple example (round numbers), built with the app's own rules:
+ *   J-10 … J-4  last week: one purchase a day, Youssef and Ibrahim each take a truck, all entered;
+ *               every account closed twice (J-7 and J-4)
+ *   J-3  a normal day: bought, sent in 2 trucks, everything entered
+ *   J-2  bought, but kept for the next day
+ *   J-1  in progress: one truck mixes the fish of J-2 and J-1; a return and costs are missing
+ *        customer orders: Restaurant Le Port (J-3, delivered) and Poissonnerie Atlas (J-1, on the road)
+ *   J    customer order from today's purchase (50 kg of sardine), waiting for a truck
  *   J    just bought, ready to load
  */
 export function demoState(today: Day): State {
   let s: State = {
     ...L.emptyState(),
+    version: DATA_VERSION,
     products: PRODUCTS.map(({ id, name, form }) => ({ id, name, form })),
     suppliers: [
       { id: "sup1", name: "Mareyeur Ben Salah", city: "Agadir" },
       { id: "sup2", name: "Pêcheries du Sud", city: "Tan-Tan" },
-      { id: "sup3", name: "Marée Atlantique", city: "Sidi Ifni" },
     ],
     sellers: [
       { id: "youssef", name: "Youssef", plate: "18842-B-33" },
       { id: "ibrahim", name: "Ibrahim", plate: "50217-A-33" },
-      { id: "hassan", name: "Hassan", plate: "34521-A-33" },
-      { id: "rachid", name: "Rachid", plate: "27605-D-33" },
+    ],
+    customers: [
+      { id: "atlas", name: "Poissonnerie Atlas", city: "Fès" },
+      { id: "leport", name: "Restaurant Le Port", city: "Casablanca" },
     ],
   };
   const run = (o: Outcome) => {
@@ -52,14 +57,7 @@ export function demoState(today: Day): State {
     return o.id;
   };
 
-  // Small repeatable random generator: the same example every time.
-  let seed = 20261;
-  const rnd = (a: number, b: number) => {
-    seed = (seed * 16807) % 2147483647;
-    return a + (seed / 2147483647) * (b - a);
-  };
-  const int = (a: number, b: number) => Math.round(rnd(a, b));
-
+  /** lines: [product, quantity (crates or kg), price, crates for kg] */
   const buy = (date: Day, supplierId: string, lines: [string, number, number, number?][]) => {
     const id = run(
       L.saveBon(
@@ -76,129 +74,104 @@ export function demoState(today: Day): State {
     );
     return s.bons.find((b) => b.id === id)!.lots;
   };
+  /** loads: [lot, quantity, crates for kg] */
   const send = (date: Day, sellerId: string, city: string, loads: [string, number, number?][]) =>
     run(L.saveTruck(s, { date, sellerId, city, loads: loads.map(([lotId, qty, crates = qty]) => ({ lotId, qty, crates })) }, today));
-  const crateCount = (id: string) => s.trucks.find((t) => t.id === id)!.loads.reduce((a, l) => a + l.crates, 0);
-  const back = (id: string, results: Record<string, [number, number]>, missing = 0) =>
-    run(L.saveReturn(s, id, Object.fromEntries(Object.entries(results).map(([k, [total, lost]]) => [k, { total, lost }])), crateCount(id) - missing));
-  const spend = (id: string, diesel: number, rental: number, ice: number) =>
-    run(
-      L.saveCosts(s, id, [
-        { label: "Gasoil", amount: diesel },
-        { label: "Location du camion", amount: rental },
-        { label: "Glace", amount: ice },
-      ]),
-    );
+  /** results: product → [selling price per crate or kg, thrown away] */
+  const back = (id: string, results: Record<string, [number, number]>, returned: number | null) =>
+    run(L.saveReturn(s, id, Object.fromEntries(Object.entries(results).map(([k, [price, lost]]) => [k, { price, lost }])), returned));
+  const spend = (id: string, diesel: number, rental: number) =>
+    run(L.saveCosts(s, id, [{ label: "Gasoil", amount: diesel }, { label: "Location du camion", amount: rental }]));
 
-  /* ── Finished days, for the analysis ── */
-  const sellers = ["youssef", "ibrahim", "hassan", "rachid"];
-  const market: Record<string, number> = { Casablanca: 1.54, Marrakech: 1.44, Tétouan: 1.5, Fès: 1.58, "Béni Mellal": 1.4 };
-  let turn = 0;
-  for (let d = 26; d >= 6; d -= 2) {
-    const date = addDays(today, -d);
-    const picks = [PRODUCTS[turn % 2 ? 0 : 1]!, PRODUCTS[2 + (turn % 2)]!, PRODUCTS[4 + (turn % 2)]!];
-    const lots = buy(
-      date,
-      `sup${(turn % 3) + 1}`,
-      picks.map((p) => {
-        const price = Math.round(p.buy * rnd(0.9, 1.12));
-        if (p.form === "crate") return [p.id, int(26, 54), price];
-        const boxes = int(24, 40);
-        return [p.id, boxes * (p.id === "sardine" ? 11 : 8), price, boxes];
-      }),
-    );
-    const cities = [CITIES[turn % 5]!.name, CITIES[(turn + 2) % 5]!.name];
-    const ids = cities.map((city, k) =>
-      send(
-        date,
-        sellers[(turn * 2 + k) % 4]!,
-        city,
-        lots.map((lot) => {
-          const first = Math.round(lot.crates * 0.55);
-          const boxes = k === 0 ? first : lot.crates - first;
-          return [lot.id, lot.form === "crate" ? boxes : boxes * (lot.qty / lot.crates), boxes];
-        }),
-      ),
-    );
-    const trend = rnd(0.86, 1.1); // the market goes up and down from day to day
-    ids.forEach((id, k) => {
-      const city = cities[k]!;
-      const results: Record<string, [number, number]> = {};
-      for (const p of L.truckProducts(s, s.trucks.find((t) => t.id === id)!)) {
-        // Easy to spot in the analysis: too much small Merlan is sent to Tétouan and Béni Mellal.
-        const weak = p.productId === "merlanp" && (city === "Tétouan" || city === "Béni Mellal");
-        const rate = weak ? rnd(0.22, 0.34) : rnd(0, 0.06);
-        const lost = Math.round(p.qty * rate);
-        const unit = PRODUCTS.find((x) => x.id === p.productId)!.buy * market[city]! * trend * rnd(0.96, 1.05);
-        results[p.productId] = [Math.round(((p.qty - lost) * unit) / 10) * 10, lost];
-      }
-      back(id, results, rnd(0, 1) > 0.75 ? 1 : 0);
-      spend(id, int(18, 30) * 100, int(11, 18) * 100, int(2, 5) * 100);
-    });
-    turn++;
-  }
-
-  /* ── J-4: a normal day, with one loss ── */
-  const normal = addDays(today, -4);
-  const [n1, n2, n3] = buy(normal, "sup1", [["merlang", 39.5, 300], ["calamar", 20, 520], ["sardine", 600, 9, 60]]);
-  const n4 = send(normal, "youssef", "Casablanca", [[n1!.id, 25], [n2!.id, 12], [n3!.id, 350, 35]]);
-  const n5 = send(normal, "ibrahim", "Tétouan", [[n1!.id, 15], [n2!.id, 8], [n3!.id, 250, 25]]);
-  back(n4, { merlang: [11500, 0], calamar: [9100, 0], sardine: [4900, 0] });
-  back(n5, { merlang: [4800, 3], calamar: [5900, 0], sardine: [3300, 20] }, 2);
-  spend(n4, 2200, 1300, 300);
-  spend(n5, 2500, 1500, 300);
-
-  /* ── J-3 bought and kept, J-2 mixed in a truck ── */
-  const kept = addDays(today, -3);
-  const mixed = addDays(today, -2);
-  const [k1] = buy(kept, "sup2", [["merlang", 30, 350]]);
-  const [m1] = buy(mixed, "sup2", [["merlang", 60, 260]]);
-  const casa = send(mixed, "hassan", "Casablanca", [[k1!.id, 30], [m1!.id, 30]]);
-  const kech = send(mixed, "rachid", "Marrakech", [[m1!.id, 30]]);
-  back(casa, { merlang: [24600, 0] });
-  back(kech, { merlang: [12000, 2] });
-  spend(casa, 1700, 1000, 300);
-  spend(kech, 900, 700, 200);
-
-  /* ── J-1: in progress, two suppliers ── */
-  const open = addDays(today, -1);
-  const [o1, o2] = buy(open, "sup1", [["merlanp", 48, 200], ["sole", 14, 600]]);
-  const [o3] = buy(open, "sup3", [["sardine", 440, 9.5, 40]]);
-  const o4 = send(open, "youssef", "Casablanca", [[o1!.id, 28], [o2!.id, 8], [o3!.id, 220, 20]]);
-  const o5 = send(open, "ibrahim", "Fès", [[o1!.id, 20], [o2!.id, 6], [o3!.id, 220, 20]]);
-  back(o4, { merlanp: [8100, 1], sole: [7000, 0], sardine: [2900, 0] });
-  spend(o5, 3200, 1900, 400);
-
-  /* ── Today: ready to load ── */
-  buy(today, "sup2", [["merlang", 22.5, 310], ["crevette", 120, 56, 15]]);
-  buy(today, "sup3", [["merlang", 18, 335]]);
-
-  /* ── Payments bit by bit, crates given back, and one past closing ── */
-  const cut = addDays(today, -15);
-  const steps = [22, 16, 10, 4].map((d) => addDays(today, -d));
-  const settle = (dates: Day[]) => {
-    for (const date of dates) {
-      const since = addDays(date, -7);
-      for (const sup of s.suppliers) {
-        const due = L.summarize(s, "supplier", sup.id, null, date);
-        const amount = Math.floor((due.money * 0.55) / 1000) * 1000;
-        if (amount > 0)
-          run(L.addPayment(s, { kind: "supplier", partyId: sup.id, date, amount, method: amount > 20000 ? "virement" : "especes", note: "" }, today));
-        const returned = Math.floor(due.crates * 0.6);
-        const free = s.trucks.filter((t) => t.date <= since && t.returned !== null).reduce((a, t) => a + t.returned!, 0) - s.crateReturns.reduce((a, r) => a + r.crates, 0);
-        const give = Math.min(returned, free);
-        if (give > 0) run(L.addCrateReturn(s, { supplierId: sup.id, date, crates: give, note: "" }, today));
-      }
-      for (const v of s.sellers) {
-        const due = L.summarize(s, "seller", v.id, null, date).money;
-        const amount = Math.floor((due * 0.7) / 1000) * 1000;
-        if (amount > 0) run(L.addPayment(s, { kind: "seller", partyId: v.id, date, amount, method: "especes", note: "" }, today));
-      }
+  /* ── Last week (J-10 … J-4): finished days, one purchase and two trucks each ── */
+  type Plan = { city: string; take: number[]; price: number[]; lost: number[]; returned: number; costs: [number, number] };
+  type Week = { day: number; sup: string; lines: [string, number, number, number?][]; y: Plan; i: Plan };
+  // take: per purchase line, crates (or kg for sardine, its crates follow the weight)
+  const week: Week[] = [
+    { day: -10, sup: "sup1", lines: [["merlang", 30, 300], ["sardine", 200, 9, 20]],
+      y: { city: "Casablanca", take: [18, 100], price: [440, 14], lost: [0, 0], returned: 28, costs: [800, 500] },
+      i: { city: "Marrakech", take: [12, 100], price: [420, 13], lost: [1, 10], returned: 22, costs: [800, 500] } },
+    { day: -9, sup: "sup2", lines: [["merlanp", 30, 200], ["calamar", 10, 520]],
+      y: { city: "Casablanca", take: [15, 6], price: [300, 740], lost: [1, 0], returned: 21, costs: [800, 500] },
+      i: { city: "Tétouan", take: [15, 4], price: [280, 720], lost: [2, 0], returned: 19, costs: [1000, 600] } },
+    { day: -8, sup: "sup1", lines: [["merlang", 35, 310]],
+      y: { city: "Fès", take: [20], price: [460], lost: [0], returned: 20, costs: [1000, 600] },
+      i: { city: "Marrakech", take: [15], price: [440], lost: [1], returned: 15, costs: [800, 500] } },
+    { day: -7, sup: "sup2", lines: [["sardine", 400, 8.5, 40], ["merlanp", 20, 190]],
+      y: { city: "Casablanca", take: [200, 10], price: [13.5, 290], lost: [0, 0], returned: 30, costs: [800, 500] },
+      i: { city: "Tétouan", take: [200, 10], price: [13, 270], lost: [10, 1], returned: 30, costs: [1000, 600] } },
+    { day: -6, sup: "sup1", lines: [["merlang", 40, 300], ["calamar", 12, 510]],
+      y: { city: "Casablanca", take: [25, 6], price: [450, 740], lost: [0, 0], returned: 31, costs: [800, 500] },
+      i: { city: "Fès", take: [15, 6], price: [440, 730], lost: [0, 1], returned: 21, costs: [1000, 600] } },
+    { day: -5, sup: "sup2", lines: [["merlanp", 30, 205]],
+      y: { city: "Marrakech", take: [15], price: [290], lost: [0], returned: 15, costs: [800, 500] },
+      i: { city: "Tétouan", take: [15], price: [260], lost: [5], returned: 15, costs: [1000, 600] } }, // loss: 5 crates thrown away
+    { day: -4, sup: "sup1", lines: [["merlang", 30, 320], ["sardine", 300, 9, 30]],
+      y: { city: "Casablanca", take: [18, 150], price: [470, 14], lost: [0, 0], returned: 33, costs: [800, 500] },
+      i: { city: "Marrakech", take: [12, 150], price: [450, 13], lost: [0, 10], returned: 27, costs: [800, 500] } },
+  ];
+  for (const w of week) {
+    const date = addDays(today, w.day);
+    const lots = buy(date, w.sup, w.lines);
+    for (const [seller, t] of [["youssef", w.y], ["ibrahim", w.i]] as const) {
+      const loads = lots.map((lot, k): [string, number, number?] =>
+        lot.form === "kg" ? [lot.id, t.take[k]!, (t.take[k]! / lot.qty) * lot.crates] : [lot.id, t.take[k]!],
+      );
+      const id = send(date, seller, t.city, loads);
+      back(id, Object.fromEntries(lots.map((lot, k) => [lot.productId, [t.price[k]!, t.lost[k]!]])), t.returned);
+      spend(id, ...t.costs);
     }
-  };
-  settle(steps.filter((d) => d <= cut));
-  run(L.closeAccount(s, "supplier", "sup1", cut, today));
-  run(L.closeAccount(s, "seller", "youssef", cut, today));
-  settle(steps.filter((d) => d > cut));
+  }
+  // Paid bit by bit during the week, and empty crates given back.
+  run(L.addPayment(s, { kind: "supplier", partyId: "sup1", date: addDays(today, -7), amount: 15000, method: "virement", note: "" }, today));
+  run(L.addPayment(s, { kind: "supplier", partyId: "sup2", date: addDays(today, -7), amount: 10000, method: "especes", note: "" }, today));
+  run(L.addPayment(s, { kind: "supplier", partyId: "sup2", date: addDays(today, -4), amount: 10000, method: "especes", note: "" }, today));
+  run(L.addPayment(s, { kind: "seller", partyId: "youssef", date: addDays(today, -7), amount: 20000, method: "especes", note: "" }, today));
+  run(L.addPayment(s, { kind: "seller", partyId: "ibrahim", date: addDays(today, -7), amount: 15000, method: "especes", note: "" }, today));
+  run(L.addPayment(s, { kind: "seller", partyId: "ibrahim", date: addDays(today, -4), amount: 10000, method: "especes", note: "" }, today));
+  run(L.addCrateReturn(s, { supplierId: "sup1", date: addDays(today, -6), crates: 80, note: "" }, today));
+  run(L.addCrateReturn(s, { supplierId: "sup2", date: addDays(today, -5), crates: 60, note: "" }, today));
+  // Two seasons already closed for every account: J-10 … J-7, then J-6 … J-4.
+  for (const d of [-7, -4])
+    for (const [kind, id] of [["supplier", "sup1"], ["supplier", "sup2"], ["seller", "youssef"], ["seller", "ibrahim"]] as const)
+      run(L.closeAccount(s, kind, id, addDays(today, d), today));
+
+  /* ── J-3: a normal day ── */
+  const d3 = addDays(today, -3);
+  // 40 × 300 + 300 kg × 9 = 14,700 DH, 70 crates
+  const [a1, a2] = buy(d3, "sup1", [["merlang", 40, 300], ["sardine", 300, 9, 30]]);
+  const y3 = send(d3, "youssef", "Casablanca", [[a1!.id, 25], [a2!.id, 150, 15]]);
+  const i3 = send(d3, "ibrahim", "Marrakech", [[a1!.id, 15], [a2!.id, 150, 15]]);
+  // A restaurant ordered 5 crates delivered by Youssef (same price as the market: the gain stays the same).
+  run(L.saveOrder(s, { date: d3, bonId: null, truckId: y3!, customerId: "leport", lines: [{ productId: "merlang", qty: 5, price: 450 }], note: "" }));
+  back(y3, { merlang: [450, 0], sardine: [14, 0] }, 40); // 25 × 450 + 150 × 14 = 13,350
+  back(i3, { merlang: [430, 1], sardine: [13, 10] }, 29); // 14 × 430 + 140 × 13 = 7,840 · 1 crate missing
+  spend(y3, 1200, 800);
+  spend(i3, 1000, 700);
+
+  /* ── J-2: bought, kept for the next day ── */
+  const d2 = addDays(today, -2);
+  const [b1] = buy(d2, "sup2", [["merlanp", 20, 200]]); // 4,000 DH
+
+  /* ── J-1: in progress ── */
+  const d1 = addDays(today, -1);
+  const [c1, c2] = buy(d1, "sup1", [["merlanp", 30, 210], ["calamar", 10, 520]]); // 6,300 + 5,200
+  // Youssef takes the 20 crates of J-2 with 10 of J-1: a mixed truck.
+  const y1 = send(d1, "youssef", "Casablanca", [[b1!.id, 20], [c1!.id, 10], [c2!.id, 10]]);
+  const i1 = send(d1, "ibrahim", "Fès", [[c1!.id, 20]]);
+  // A shop in Fès ordered 8 crates on Ibrahim's truck (its quote can be opened as a PDF).
+  run(L.saveOrder(s, { date: d1, bonId: null, truckId: i1!, customerId: "atlas", lines: [{ productId: "merlanp", qty: 8, price: 290 }], note: "Livraison avant 7 h" }));
+  back(y1, { merlanp: [300, 2], calamar: [700, 0] }, 40); // 28 × 300 + 10 × 700 = 15,400 · costs still to enter
+  spend(i1, 1300, 900); // return still to enter
+
+  /* ── Today: ready to load (3.5 crates paid → 4 real crates) ── */
+  const [, todaySardine] = buy(today, "sup2", [["merlang", 22.5, 310], ["sardine", 200, 9.5, 20]]);
+  // Restaurant Le Port wants 50 kg of today's sardine: the quote is made, it waits for a truck.
+  run(L.saveOrder(s, { date: today, bonId: s.bons.find((b) => b.lots.some((l) => l.id === todaySardine!.id))!.id, truckId: null, customerId: "leport", lines: [{ productId: "sardine", qty: 50, price: 14 }], note: "" }));
+
+  /* ── Payments and empty crates ── */
+  run(L.addPayment(s, { kind: "supplier", partyId: "sup1", date: d2, amount: 10000, method: "virement", note: "" }, today));
+  run(L.addPayment(s, { kind: "seller", partyId: "youssef", date: d2, amount: 10000, method: "especes", note: "" }, today));
+  run(L.addCrateReturn(s, { supplierId: "sup1", date: d1, crates: 60, note: "" }, today));
   return s;
 }

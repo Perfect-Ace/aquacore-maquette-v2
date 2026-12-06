@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { Logo, LogoMark } from "./logo";
 
 const NAV = [
-  { to: "/jour", label: "Journée", icon: CalendarDays },
+  { to: "/calendrier", label: "Calendrier", icon: CalendarDays },
   { to: "/achats", label: "Achats", icon: ShoppingBasket },
   { to: "/camions", label: "Camions", icon: Truck },
   { to: "/comptes", label: "Comptes", icon: Wallet },
@@ -19,6 +19,8 @@ export function Shell() {
     // Braces matter: some browsers return a Promise here, which React would take for a cleanup function.
     window.scrollTo(0, 0);
   }, [pathname]);
+  // A full day is opened from the calendar, so the calendar stays lit there.
+  const active = (to: string, isActive: boolean) => isActive || (to === "/calendrier" && pathname === "/jour");
 
   return (
     <div className="min-h-dvh">
@@ -34,7 +36,7 @@ export function Shell() {
               className={({ isActive }) =>
                 cn(
                   "flex h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors",
-                  isActive ? "bg-white/10 text-white" : "text-mist-300 hover:bg-white/5 hover:text-white",
+                  active(to, isActive) ? "bg-white/10 text-white" : "text-mist-300 hover:bg-white/5 hover:text-white",
                 )
               }
             >
@@ -51,7 +53,7 @@ export function Shell() {
       <div className="lg:pl-56">
         <header className="sticky top-0 z-20 border-b border-border/70 bg-background/90 backdrop-blur-lg">
           <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
-            <Link to="/jour" className="flex items-center gap-2 lg:hidden">
+            <Link to="/calendrier" className="flex items-center gap-2 lg:hidden">
               <LogoMark className="size-8" />
               <span className="font-semibold tracking-tight">AquaCore</span>
             </Link>
@@ -76,7 +78,7 @@ export function Shell() {
               key={to}
               to={to}
               className={({ isActive }) =>
-                cn("flex min-w-0 flex-col items-center justify-center gap-1 text-[11px] font-medium", isActive ? "text-sea-700" : "text-ink-muted")
+                cn("flex min-w-0 flex-col items-center justify-center gap-1 text-[11px] font-medium", active(to, isActive) ? "text-sea-700" : "text-ink-muted")
               }
             >
               <Icon className="size-5" aria-hidden />

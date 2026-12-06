@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Button, ConfirmButton, Errors, Field, FormBadge, Input, Note, PageTitle, Section, Select, Tabs } from "@/components/ui";
-import { addParty, addProduct, isUsed, removeItem } from "@/data/logic";
+import { addCustomer, addParty, addProduct, isUsed, removeItem } from "@/data/logic";
 import { useStore } from "@/data/store";
 import type { Form, Kind } from "@/data/types";
 
-type Tab = "products" | Kind;
+type Tab = "products" | Kind | "customer";
 
-/** The separate screen where he creates products, suppliers and sellers. */
+/** The separate screen where he creates products, suppliers, sellers and customers. */
 export function ListsPage() {
   const { state, run, reset } = useStore();
   const [tab, setTab] = useState<Tab>("products");
@@ -21,6 +21,7 @@ export function ListsPage() {
     products: { title: "Nouveau produit", name: "Nom du produit", placeholder: "Ex. Merlan (G)", extra: "" },
     supplier: { title: "Nouveau fournisseur", name: "Nom du fournisseur", placeholder: "Ex. Mareyeur Ben Salah", extra: "Ville (facultatif)" },
     seller: { title: "Nouveau chauffeur-vendeur", name: "Nom", placeholder: "Ex. Youssef", extra: "Matricule du camion (facultatif)" },
+    customer: { title: "Nouveau client", name: "Nom du client", placeholder: "Ex. Poissonnerie Atlas", extra: "Ville (facultatif)" },
   }[tab];
 
   const items: { id: string; name: string; detail?: string; form?: Form }[] = (
@@ -28,12 +29,16 @@ export function ListsPage() {
       ? state.products.map((p) => ({ id: p.id, name: p.name, form: p.form }))
       : tab === "supplier"
         ? state.suppliers.map((p) => ({ id: p.id, name: p.name, detail: p.city }))
-        : state.sellers.map((p) => ({ id: p.id, name: p.name, detail: p.plate }))
+        : tab === "seller"
+          ? state.sellers.map((p) => ({ id: p.id, name: p.name, detail: p.plate }))
+          : state.customers.map((p) => ({ id: p.id, name: p.name, detail: p.city }))
   ).sort((a, b) => a.name.localeCompare(b.name, "fr"));
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = run((s) => (tab === "products" ? addProduct(s, name, form) : addParty(s, tab, name, extra)));
+    const res = run((s) =>
+      tab === "products" ? addProduct(s, name, form) : tab === "customer" ? addCustomer(s, name, extra) : addParty(s, tab, name, extra),
+    );
     setErrors(res.errors);
     setSaved(res.errors.length ? "" : `« ${name.trim()} » ajouté.`);
     if (res.errors.length === 0) {
@@ -44,7 +49,7 @@ export function ListsPage() {
 
   return (
     <div className="animate-fade-up space-y-5">
-      <PageTitle title="Listes" subtitle="Vos produits, vos fournisseurs et vos vendeurs." />
+      <PageTitle title="Listes" subtitle="Vos produits, fournisseurs, vendeurs et clients." />
       <Tabs
         label="Choisir une liste"
         value={tab}
@@ -59,6 +64,7 @@ export function ListsPage() {
           { id: "products", label: "Produits" },
           { id: "supplier", label: "Fournisseurs" },
           { id: "seller", label: "Vendeurs" },
+          { id: "customer", label: "Clients" },
         ]}
       />
 
