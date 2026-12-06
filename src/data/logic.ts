@@ -292,6 +292,87 @@ export function dayStats(s: State, day: Day) {
   };
 }
 
+/* ───────────── Analysis ───────────── */
+
+/**
+ * What each product really brings in, over finished trucks: money − fish cost − its share of the truck's costs
+ * (shared by crates, as in bonStats). perUnit is per crate or per kg sent.
+ */
+export function productGains(s: State, trucks: Truck[]) {
+  const map = new Map<string, { productId: string; form: Form; trips: number; sent: number; lost: number; crates: number; revenue: number; fishCost: number; costs: number }>();
+  for (const t of trucks) {
+    const st = truckStats(s, t);
+    if (!st.complete) continue;
+    for (const p of st.products) {
+      const g = map.get(p.productId) ?? { productId: p.productId, form: p.form, trips: 0, sent: 0, lost: 0, crates: 0, revenue: 0, fishCost: 0, costs: 0 };
+      g.trips += 1;
+      g.sent += p.qty;
+      g.lost += p.lost;
+      g.crates += p.crates;
+      g.revenue += p.total ?? 0;
+      g.fishCost += p.fishCost;
+      g.costs += st.crates ? (st.costs * p.crates) / st.crates : 0;
+      map.set(p.productId, g);
+    }
+  }
+  return [...map.values()]
+    .map((g) => {
+      const gain = r2(g.revenue - g.fishCost - g.costs);
+      return { ...g, gain, perUnit: g.sent ? gain / g.sent : 0, lostRate: g.sent ? g.lost / g.sent : 0 };
+    })
+    .sort((a, b) => b.gain - a.gain);
+}
+
+/** Per supplier, over finished purchases: gain for each 100 DH bought, and the share of his fish thrown away. */
+export function supplierGains(s: State, bons: Bon[]) {
+  const map = new Map<string, { supplierId: string; bons: number; amount: number; gain: number; lost: number }>();
+  for (const bon of bons) {
+    const st = bonStats(s, bon);
+    if (!st.complete) continue;
+    const g = map.get(bon.supplierId) ?? { supplierId: bon.supplierId, bons: 0, amount: 0, gain: 0, lost: 0 };
+    g.bons += 1;
+    g.amount += st.amount;
+    g.gain += st.gain ?? 0;
+    g.lost += -(st.effects?.lost ?? 0);
+    map.set(bon.supplierId, g);
+  }
+  return [...map.values()]
+    .map((g) => ({ ...g, gain: r2(g.gain), perHundred: g.amount ? (g.gain / g.amount) * 100 : 0, lostRate: g.amount ? g.lost / g.amount : 0 }))
+    .sort((a, b) => b.perHundred - a.perHundred);
+}
+
+/**
+ * Per city, over finished trucks: the result of one crate before costs, the costs of one trip, and so how many
+ * crates a truck must sell just to pay its costs (breakEven; null when the fish itself loses money).
+ */
+export function cityGains(s: State, trucks: Truck[]) {
+  const map = new Map<string, { city: string; trips: number; crates: number; beforeCosts: number; costs: number }>();
+  for (const t of trucks) {
+    const st = truckStats(s, t);
+    if (!st.complete) continue;
+    const g = map.get(t.city) ?? { city: t.city, trips: 0, crates: 0, beforeCosts: 0, costs: 0 };
+    g.trips += 1;
+    g.crates += st.crates;
+    g.beforeCosts += st.beforeCosts ?? 0;
+    g.costs += st.costs;
+    map.set(t.city, g);
+  }
+  return [...map.values()]
+    .map((g) => {
+      const perCrate = g.crates ? g.beforeCosts / g.crates : 0;
+      const costPerTrip = g.costs / g.trips;
+      return {
+        ...g,
+        gain: r2(g.beforeCosts - g.costs),
+        perCrate,
+        costPerTrip,
+        avgCrates: g.crates / g.trips,
+        breakEven: perCrate > 0 ? costPerTrip / perCrate : null,
+      };
+    })
+    .sort((a, b) => b.gain - a.gain);
+}
+
 /* ───────────── Crates ───────────── */
 
 export function crateTracker(s: State) {

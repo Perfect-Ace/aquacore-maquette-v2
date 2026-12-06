@@ -405,3 +405,31 @@ test("lists: no duplicates, and used items can't be removed", () => {
   refused(L.removeItem(w.s, "A"), /utilisé/);
   w.run(L.removeItem(w.s, "B"));
 });
+
+test("analysis: product after costs, supplier per 100 DH, crates needed to pay a trip's costs", () => {
+  const w = world();
+  const bon = w.bon("2026-12-01", [["merlan", 20, 100]]);
+  const casa = w.truck("2026-12-01", "youssef", "Casablanca", [[w.lot(bon).id, 10]]);
+  const fes = w.truck("2026-12-01", "ibrahim", "Fès", [[w.lot(bon).id, 10]]);
+  w.back(casa, { merlan: [2000, 0] }, null);
+  w.back(fes, { merlan: [1500, 2] }, null);
+  w.costs(casa, 400);
+  w.costs(fes, 600);
+  const trucks = w.s.trucks;
+
+  // 3,500 sold − 2,000 fish − 1,000 costs = 500, i.e. 25 DH per crate sent; 2 of 20 thrown away.
+  const [merlan] = L.productGains(w.s, trucks);
+  assert.equal(merlan!.gain, 500);
+  assert.equal(merlan!.perUnit, 25);
+  assert.equal(merlan!.lostRate, 0.1);
+
+  // 2,000 bought, 500 gained: 25 DH for each 100 DH; 200 DH of fish thrown away = 10 %.
+  const [a] = L.supplierGains(w.s, w.s.bons);
+  assert.deepEqual([a!.supplierId, a!.perHundred, a!.lostRate], ["A", 25, 0.1]);
+
+  // Casablanca: 100 DH per crate before costs, 400 DH costs → 4 crates pay the trip, 10 sent.
+  // Fès: 50 DH per crate, 600 DH costs → 12 crates needed, only 10 sent: the trip loses 100.
+  const [c, f] = L.cityGains(w.s, trucks);
+  assert.deepEqual([c!.city, c!.breakEven, c!.avgCrates, c!.gain], ["Casablanca", 4, 10, 600]);
+  assert.deepEqual([f!.city, f!.breakEven, f!.gain], ["Fès", 12, -100]);
+});

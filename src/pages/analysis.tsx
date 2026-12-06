@@ -2,12 +2,13 @@ import { useState } from "react";
 import { MapPin, ReceiptText, ShoppingBasket, TrendingDown, Trophy, Truck as TruckIcon, Wallet } from "lucide-react";
 import { BarChart } from "@/components/charts";
 import { Empty, Field, Note, PageTitle, Section, Select, Tabs, Tile } from "@/components/ui";
-import { type TruckProduct, bonStats, dayStats, truckStats, unitCost } from "@/data/logic";
+import { type TruckProduct, bonStats, cityGains, dayStats, productGains, supplierGains, truckStats, unitCost } from "@/data/logic";
 import { CITIES } from "@/data/seed";
 import { useNames, useStore } from "@/data/store";
 import type { Form, State, Truck } from "@/data/types";
 import { addDays, dayLong, dayShort, dh, dh0, n1, percent, perUnit, plural, qty, short, signed } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { BreakEven, Insights, ProductRanking, SupplierCards } from "./analysis-extra";
 
 const PERIODS = [
   { id: "7", label: "7 jours" },
@@ -50,6 +51,9 @@ export function AnalysisPage() {
   // Cities and products: counted on the truck's departure day.
   const trucks = state.trucks.filter((t) => t.date >= from && truckStats(state, t).complete);
   const sales = salesOf(state, trucks);
+  const products = productGains(state, trucks);
+  const cities = cityGains(state, trucks);
+  const suppliers = supplierGains(state, done.map((b) => b.bon));
 
   const reasons = [
     { label: "Prix de vente", hint: "différence entre le prix réel et le prix d'achat du poisson vendu", value: total.price, icon: Wallet },
@@ -87,6 +91,8 @@ export function AnalysisPage() {
               sub={total.revenue > 0 ? `${percent(total.gain / total.revenue)} des ventes` : undefined}
             />
           </div>
+
+          <Insights products={products} cities={cities} suppliers={suppliers} trucks={trucks} />
 
           <Section title="Pourquoi ce gain ?" subtitle="Les trois raisons additionnées donnent le gain.">
             <ul className="space-y-4">
@@ -126,6 +132,8 @@ export function AnalysisPage() {
               />
             </Section>
           )}
+
+          <SupplierCards suppliers={suppliers} />
         </>
       )}
 
@@ -134,7 +142,8 @@ export function AnalysisPage() {
       ) : (
         <>
           <TruckResults trucks={trucks} />
-          <CityCards sales={sales} trucks={trucks} />
+          <CityCards sales={sales} trucks={trucks} cities={cities} />
+          <ProductRanking products={products} />
           <ProductGrid sales={sales} />
           <PriceDetail sales={sales} />
         </>
@@ -143,7 +152,7 @@ export function AnalysisPage() {
   );
 }
 
-function CityCards({ sales, trucks }: { sales: Sale[]; trucks: Truck[] }) {
+function CityCards({ sales, trucks, cities: eco }: { sales: Sale[]; trucks: Truck[]; cities: ReturnType<typeof cityGains> }) {
   const { state } = useStore();
   const names = useNames();
   const cities = CITIES.flatMap(({ name }) => {
@@ -182,6 +191,7 @@ function CityCards({ sales, trucks }: { sales: Sale[]; trucks: Truck[] }) {
                 Meilleur produit : <b className="font-semibold text-ink">{names.product(c.best.id)}</b>
               </p>
             </div>
+            {eco.find((e) => e.city === c.name) && <BreakEven c={eco.find((e) => e.city === c.name)!} />}
           </div>
         ))}
       </div>
